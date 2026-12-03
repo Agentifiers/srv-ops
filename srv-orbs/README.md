@@ -250,7 +250,14 @@ Shell in with `ssh root@amp-<thread-id>`.
 
 - **Uncertain creates stay fenced.** If `orb new` fails, the dispatcher treats
   the outcome as unknown (upstream design). The thread's orb ID stays fenced:
-  delete that thread and start a new one.
+  delete that thread and start a new one. The VM may exist anyway: it runs
+  without a bootstrap, holds its full RAM and retries `amp orb id-token`
+  every 3 s forever. Such a record in `/var/lib/srv-orbs/dispatch` has
+  `"phase": "creating"` and no `host`; if its `name` shows up in
+  `srv-front list`, delete the VM as `srv-orbs` with
+  `ssh srv-front delete <host>/<name>` and leave the record alone. On
+  2026-12-02 this removed `orb-41f074e7…` and `orb-808f14de…` from omarchy-2
+  (creates from 2026-11-20 and 2026-11-24).
 - **Joining takes a few seconds.** The node comes up after `amp orb bootstrap`
   connects, about 10 s after boot. A command the agent runs immediately on
   wake can still see `Logged out`.

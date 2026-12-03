@@ -51,6 +51,18 @@ if a value they need is missing. Secrets never go in `site.env` or the repo.
   `/30` appears nowhere in `ip`, `iptables`/`nft` output. A rule naming
   `172.28.0.0` makes every orb on `172.28.0.0/30` fail that check; it then
   stays `deleting` and needs manual reconciliation.
+- **`SRV_OUTBOUND_IFACE` pinned to the uplink** (`enp3s0` on omarchy-1 and
+  omarchy-2, from `SRV_OUTBOUND_IFACE` in `site.env`). Unset, srv takes the
+  interface from the default route each time it adds or removes a VM's
+  MASQUERADE rule. On 2026-11-29 omarchy-1 booted with `enp25s0` as the
+  default route for about a minute before that port lost link; srv added
+  `-o enp25s0` rules for the VMs it restored meanwhile and later removed only
+  `-o enp3s0` ones. Deleting such an orb fails with `network residual for
+  <cidr>` and leaves it fenced (see "Stuck orb deletions"). On 2026-12-02 the
+  nine `-o enp25s0` rules were deleted and the variable was set on both
+  backends (it takes effect at srv's next restart). If the uplink changes,
+  update it, restart srv, and delete the rules naming the old interface:
+  `sudo iptables -t nat -S POSTROUTING | grep -- '-o <old>'`.
 - **Dirty-page caps:** `host/sysctl/99-srv-dirty.conf` → `/etc/sysctl.d/`
   (1 GiB background / 4 GiB). Small desktop defaults throttle Firecracker I/O
   when several VMs write at once.
@@ -145,6 +157,29 @@ The orb dispatchers were moved from `srv` to `srv-front` on 2026-11-14: every
 dispatch record and snapshot mapping got `endpoint: srv-front` and
 `host: omarchy-1`. The one-off migration tool, its source and the pre-migration
 state are in `/var/lib/srv-orbs/backup-cutover-20261114152929/`.
+
+## Stuck orb deletions
+
+If an orb's `delete-proof` fails after srv admitted it, srv fences the
+instance: it stays `deleting`, srv never retries it, and every `list` (GARM,
+srv-front, the orb dispatchers) plus the 30 s background reconciler logs
+`instance has unresolved authoritative cleanup; operator reconciliation required`
+for it. srv runs the deletion under the caller's SSH session, so a dropped
+srv-front connection cancels it halfway. srv has no command that releases a
+fence. The audit log in srv's database has the reason:
+
+```sh
+sudo sqlite3 -readonly 'file:/var/lib/srv/state/app.db?mode=ro' \
+  "SELECT created_at, args_json, error_text FROM commands
+   WHERE command = 'delete-proof' AND error_text <> '' ORDER BY created_at DESC LIMIT 5"
+```
+
+Fenced and not reconciled as of 2026-12-02:
+
+| Orb | Host | `error_text` |
+|---|---|---|
+| `orb-d56fb2ee…` (Amp delete on 2026-12-02) | omarchy-1 | `network residual for 172.28.0.52/30`: the stale `-o enp25s0` rule above, since removed; firecracker, jail and tap are gone, the disk is still there |
+| `orb-da509839…` (Amp delete on 2026-11-20) | omarchy-2 | `context canceled` after 83 s: srv-front's connection dropped mid-delete; the disk is already removed |
 
 ## Backups
 
