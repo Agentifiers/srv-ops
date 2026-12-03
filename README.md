@@ -50,7 +50,7 @@ if a value they need is missing. Secrets never go in `site.env` or the repo.
   network (e.g. `172.28.0.0/16`). Before deleting an orb, srv checks that its
   `/30` appears nowhere in `ip`, `iptables`/`nft` output. A rule naming
   `172.28.0.0` makes every orb on `172.28.0.0/30` fail that check; it then
-  stays `deleting` and needs manual reconciliation.
+  stays `deleting` until released by hand (see "Stuck orb deletions").
 - **`SRV_OUTBOUND_IFACE` pinned to the uplink** (`enp3s0` on omarchy-1 and
   omarchy-2, from `SRV_OUTBOUND_IFACE` in `site.env`). Unset, srv takes the
   interface from the default route each time it adds or removes a VM's
@@ -174,12 +174,38 @@ sudo sqlite3 -readonly 'file:/var/lib/srv/state/app.db?mode=ro' \
    WHERE command = 'delete-proof' AND error_text <> '' ORDER BY created_at DESC LIMIT 5"
 ```
 
-Fenced and not reconciled as of 2026-12-02:
+To release one by hand, on the orb's backend:
 
-| Orb | Host | `error_text` |
-|---|---|---|
-| `orb-d56fb2ee…` (Amp delete on 2026-12-02) | omarchy-1 | `network residual for 172.28.0.52/30`: the stale `-o enp25s0` rule above, since removed; firecracker, jail and tap are gone, the disk is still there |
-| `orb-da509839…` (Amp delete on 2026-11-20) | omarchy-2 | `context canceled` after 83 s: srv-front's connection dropped mid-delete; the disk is already removed |
+1. Fix the cause first. For `network residual for <cidr>`, delete the rule or
+   route that names it. Check that no other non-deleted instance has the
+   orb's `network_cidr` or `tap_device`: the deletion below removes NAT rules
+   by CIDR.
+2. Back up the database online:
+   `sudo sqlite3 /var/lib/srv/state/app.db ".backup /var/lib/srv/state/app.db.bak-<date>"`.
+3. In one transaction, delete the fence and close its request (`phase` is
+   `executing`, or `interrupted` after an srv restart):
+   ```sql
+   BEGIN IMMEDIATE;
+   DELETE FROM cleanup_fences WHERE instance_id = '<instance id>' AND request_id = '<request id>';
+   UPDATE lifecycle_requests SET phase = 'failed', exit_code = 1
+     WHERE id = '<request id>' AND command = 'delete-proof' AND phase IN ('executing', 'interrupted');
+   COMMIT;
+   ```
+4. Right away, finish with srv's ordinary deletion. It stops the VM if it
+   is running, removes the network and the disk, and records the tombstone.
+   Run it as `srv-orbs` on omarchy-1:
+   `ssh srv-front delete <host>/<name>`. Otherwise srv's background
+   reconciler runs the same deletion within 30 s.
+
+The dispatcher record stays `deleting`. A repeated Amp delete for that thread
+fails, because srv refuses to replay a `failed` request. That is harmless
+once the thread is gone.
+
+On 2026-12-02 this released `orb-d56fb2ee…` on omarchy-1
+(`network residual for 172.28.0.52/30`, the stale `-o enp25s0` rule above)
+and `orb-da509839…` on omarchy-2 (`context canceled` after 83 s on
+2026-11-20, when srv-front's connection dropped mid-delete). The
+pre-change databases are `app.db.bak-20261202-unfence` next to `app.db`.
 
 ## Backups
 
