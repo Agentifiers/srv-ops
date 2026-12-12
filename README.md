@@ -55,8 +55,8 @@ if a value they need is missing. Secrets never go in `site.env` or the repo.
   `/30` appears nowhere in `ip`, `iptables`/`nft` output. A rule naming
   `172.28.0.0` makes every orb on `172.28.0.0/30` fail that check; it then
   stays `deleting` until released by hand (see "Stuck orb deletions").
-- **`SRV_OUTBOUND_IFACE` pinned to the uplink** (`enp3s0` on omarchy-1 and
-  omarchy-2, from `SRV_OUTBOUND_IFACE` in `site.env`). Unset, srv takes the
+- **`SRV_OUTBOUND_IFACE` pinned to the uplink** (`enp4s0` on omarchy-1 and
+  omarchy-2, `enp3s0` on omarchy-3: the port each one's cable is in). Unset, srv takes the
   interface from the default route each time it adds or removes a VM's
   MASQUERADE rule. On 2026-11-29 omarchy-1 booted with `enp25s0` as the
   default route for about a minute before that port lost link; srv added
@@ -70,6 +70,16 @@ if a value they need is missing. Secrets never go in `site.env` or the repo.
 - **Dirty-page caps:** `host/sysctl/99-srv-dirty.conf` → `/etc/sysctl.d/`
   (1 GiB background / 4 GiB). Small desktop defaults throttle Firecracker I/O
   when several VMs write at once.
+- **No `iommu=pt` on a T2 Mac with more than 128 GiB of RAM that uses its
+  Apple SSD.** The SSD controller (ANS2, PCI `106b:2005`) crashes when it must
+  DMA above ~128 GiB, and the T2 then powers the Mac off
+  ([t2-nvme-fix](https://github.com/nickaroot/t2-nvme-fix), patch 0003). The
+  Omarchy installer adds `intel_iommu=on iommu=pt` on T2 Macs; all three hosts
+  drop `iommu=pt` in `/etc/limine-entry-tool.d/t2-mac.conf`, so the IOMMU keeps
+  the SSD's DMA below 4 GiB. omarchy-1 needs it too although its root is on the
+  Samsung RAID: a `blkid` reading its macOS SSD powered it off on 2026-12-11.
+  Run `limine-update` after changing the file and check `/proc/cmdline` after
+  the reboot; set it again after reinstalling.
 - **LUKS on NVMe:** consider disabling dm-crypt workqueues for lower I/O
   latency:
   `sudo cryptsetup refresh --perf-no_read_workqueue --perf-no_write_workqueue --persistent <mapping>`
@@ -99,6 +109,7 @@ cd "$SRV_SRC_DIR" && sudo ./contrib/systemd/install.sh
 |---|---|---|
 | `0001-build-srv-front-on-macos.patch` | Lets `srv-front`, the router in front of several srv hosts, build and run on macOS (Apple silicon and Intel). It drops `srv-front`'s dependency on `vmrunner` (Firecracker SDK, CNI) by moving the migration-disk message types to `internal/migrationdisk`, puts the Linux-only syscalls behind `_linux.go`/`_other.go` files, adds `darwin/arm64` and `darwin/amd64` cross-builds to CI, and adds a launchd LaunchDaemon (`contrib/launchd/srv-front.plist`) with setup steps in `docs/getting-started/multi-host.md`. Linux behaviour is unchanged. Cross-build on Linux with `GOOS=darwin GOARCH=arm64 go build ./cmd/srv-front`. | [benkraus/srv@a3e5a58](https://github.com/benkraus/srv/commit/a3e5a58), rebased onto upstream `ee6fbdc` |
 | `0002-spread-concurrent-creates-across-hosts.patch` | A backend creates one VM at a time (`cmdNew` holds `App.mu` through boot, ~9.6 s per CI runner) and reserves memory only once a create starts, so `srv-front`, placing by memory left, sent a burst of concurrent creates to one host to queue there. `choose` now prefers the eligible host with the fewest creates it has in flight, then memory and disk; with none in flight placement is unchanged. On the deployed `b2886de` apply it with `git apply --3way` and keep that revision's `no eligible host` error text in the one conflicting line. | Written 2026-11-20 on upstream `ea6b329` + 0001 |
+| `0003-build-srv-orb-dispatch-on-macos.patch` | Lets `srv-orb-dispatch` build for macOS, so the orb providers run on winstons-mac-mini. Its only Linux-only call, `prctl(PR_SET_DUMPABLE)` (keeps the provider token out of core dumps), moves to `coredump_linux.go`; `coredump_other.go` sets `RLIMIT_CORE` to 0 instead. Linux behaviour is unchanged. Applies to `e985ff0` and `b2886de`. | Written 2026-12-11 |
 
 Delete a patch once upstream has merged it; `apply-patches.sh` then reports
 it as already applied, or stops because it no longer applies.
@@ -113,19 +124,34 @@ host's backend. If the frontend is down, running VMs are unaffected, but orb
 spawn/pause/delete and runner creation fail until it is back. Setup follows
 "Run on macOS" in srv's `docs/getting-started/multi-host.md`. winstons-mac-mini
 also runs GARM (LaunchDaemon `system/garm`, role account `_garm`; see
-`srv-gha/README.md`, "GARM on the Mac").
+`srv-gha/README.md`, "GARM on the Mac"), bazel-remote (LaunchDaemon
+`system/bazel-remote`, cache on the external OWC drive; "Bazel cache on the
+Mac" there) and both Amp orb providers
+(LaunchDaemons `system/srv-orbs` and `system/srv-orbs-mobile`, role account
+`_srvorbs`; see `srv-orbs/README.md`, "Provider on the Mac"), so no backend
+going down takes the dispatchers with it.
 
 Backends (`hosts` entries in `srv-front.json`):
 
 | Host | srv node | Runs |
 |---|---|---|
-| `omarchy-1` | `srv` (`SRV_HOST`) | srv plus everything else in this repo except GARM: orb dispatchers, bazel-remote, iphone-broker |
+| `omarchy-1` | `srv-1` (`SRV_HOST`) | srv, the image builder and iphone-broker (the shared iPhone is plugged in here). The orb dispatchers and bazel-remote ran here until 2026-12-11; their units are disabled. |
 | `omarchy-2` | `srv-2` | srv only; same `/etc/srv/srv.env` except `SRV_HOSTNAME=srv-2`, and a copy of omarchy-1's `/var/lib/srv/images` and `/etc/srv/images.json`. Guests reach omarchy-1's services over the tailnet. |
+| `omarchy-3` | `srv-3` | srv only, set up like omarchy-2: the same binaries, units, sysctls and ufw rules, `/etc/srv/srv.env` with `SRV_HOSTNAME=srv-3` and `SRV_OUTBOUND_IFACE=enp3s0`, and a copy of the images. 768 GB RAM (srv budget 754.9 GiB). Joined 2026-12-11 with a one-time `tag:srv` key minted from the OAuth client in `srv.env`; `TS_AUTHKEY` is empty again, as on omarchy-2. |
 
-After rebuilding an image on omarchy-1, copy it to omarchy-2 as well
-(`rsync -aH --sparse --rsync-path='sudo rsync' /var/lib/srv/images/<name>/ omarchy-2:/var/lib/srv/images/<name>/`).
-Placement only picks hosts that have the requested image. Both hosts must run
-the same srv revision.
+To rebuild every image from scratch and give all backends identical copies,
+run `sudo host/srv/rebuild-images.sh omarchy-2.tail5311f9.ts.net
+omarchy-3.tail5311f9.ts.net` on omarchy-1 (its header explains the staging
+tree, the atomic swap and the rollback). After rebuilding a single image on
+omarchy-1, copy it with `host/srv/sync-image.sh <name> <host>...`, which also
+adds it to those hosts' `/etc/srv/images.json`; restart srv there if it did.
+Use the tailnet names: from omarchy-1, the short name `omarchy-2` reaches that
+host's LAN sshd, which has no key for it. Either way, for `amp-orb` and
+`amp-orb-mobile` also copy the new `manifest.txt` to the Mac
+(`srv-orbs/README.md`, "Provider on the Mac"): the keep-alive wrapper hashes it
+on every dispatch to retire project snapshots of older builds.
+Placement only picks hosts that have the requested image. All backends must
+run the same srv revision.
 
 | Piece | Where |
 |---|---|
@@ -160,7 +186,12 @@ Orbs restored from a project snapshot always land on the snapshot's host.
 The orb dispatchers were moved from `srv` to `srv-front` on 2026-11-14: every
 dispatch record and snapshot mapping got `endpoint: srv-front` and
 `host: omarchy-1`. The one-off migration tool, its source and the pre-migration
-state are in `/var/lib/srv-orbs/backup-cutover-20261114152929/`.
+state are in `/var/lib/srv-orbs/backup-cutover-20261114152929/` on omarchy-1.
+On 2026-12-11 the dispatchers moved from omarchy-1 to winstons-mac-mini. Their
+state came along unchanged (records name `srv-front`, not a host or path), and
+srv authorizes orb operations by login, not by node, so the Mac manages orbs
+omarchy-1 created. omarchy-1's units are disabled and its `/var/lib/srv-orbs`
+is as it was at the cutover.
 
 ## Stuck orb deletions
 
@@ -197,8 +228,8 @@ To release one by hand, on the orb's backend:
    ```
 4. Right away, finish with srv's ordinary deletion. It stops the VM if it
    is running, removes the network and the disk, and records the tombstone.
-   Run it as `srv-orbs` on omarchy-1:
-   `ssh srv-front delete <host>/<name>`. Otherwise srv's background
+   Run it as `_srvorbs` on winstons-mac-mini:
+   `sudo -u _srvorbs -H ssh srv-front delete <host>/<name>`. Otherwise srv's background
    reconciler runs the same deletion within 30 s.
 
 The dispatcher record stays `deleting`. A repeated Amp delete for that thread
@@ -213,19 +244,24 @@ pre-change databases are `app.db.bak-20261202-unfence` next to `app.db`.
 
 ## Backups
 
-Back these up together: `/var/lib/srv/state`, `/srv/jail/.start-receipts`,
-`/etc/srv`, `/var/lib/srv-orbs/dispatch*` and `/var/lib/iphone-broker` (lease
-state, broker-installed apps, signing key and certificate) on omarchy-1, and
-`/usr/local/var/garm` and `/usr/local/etc/garm` on winstons-mac-mini.
+Back these up together: `/var/lib/srv/state`, `/srv/jail/.start-receipts` and
+`/etc/srv` on every backend, `/var/lib/iphone-broker` (lease state,
+broker-installed apps, signing key and certificate) on omarchy-1, and
+`/usr/local/var/srv-orbs/dispatch*`, `/usr/local/var/garm` and
+`/usr/local/etc/garm` on winstons-mac-mini, plus the agents' data there
+(`srv-omb/README.md`, "Backups and secrets").
 
 ## Secrets
 
 Where they live (never in this repo):
 
 - `/etc/srv/srv.env`: Tailscale OAuth client and auth key.
-- `/etc/srv-orbs*.env`: Amp orb provider tokens.
+- `/usr/local/etc/srv-orbs/*.env` on winstons-mac-mini: Amp orb provider
+  tokens (omarchy-1's old `/etc/srv-orbs*.env` copies are unused).
 - `/usr/local/etc/garm/config.toml` on winstons-mac-mini: GARM's JWT secret and
   DB passphrase.
+- `/usr/local/etc/bazel-remote/htpasswd` on winstons-mac-mini: the cache's
+  `ci` write login (bcrypt).
 - GARM admin login, bazel-remote credentials and GitHub App private keys:
   root- or admin-only files you choose (see `srv-gha/README.md`).
 - `/etc/srv-mobile/asc.env` and the `.p8` it names: App Store Connect API key,
