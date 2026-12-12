@@ -17,7 +17,7 @@ _site_env_read() { # file -> exports KEY=VALUE lines not already set
 		[[ $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || { echo "$1: bad line: $line" >&2; return 1; }
 		key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
 		value=${value%\"} value=${value#\"}
-		[[ -v $key ]] || export "$key=$value"
+		[[ -n ${!key+set} ]] || export "$key=$value"
 	done <"$1"
 }
 
@@ -46,7 +46,7 @@ site_env_render() {
 	content="$(<"$template")"
 	while [[ $content =~ @([A-Z_][A-Z0-9_]*)@ ]]; do
 		var=${BASH_REMATCH[1]}
-		[[ -v $var ]] || { echo "$template: @$var@ is not set (site.env)" >&2; return 1; }
+		[[ -n ${!var+set} ]] || { echo "$template: @$var@ is not set (site.env)" >&2; return 1; }
 		content=${content//@$var@/${!var}}
 	done
 	printf '%s\n' "$content"

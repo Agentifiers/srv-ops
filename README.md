@@ -1,15 +1,18 @@
 # srv-ops
 
 Host setup for running [srv](https://github.com/HeavyHorst/srv) (Firecracker
-microVMs over Tailscale) on one Linux machine as:
+microVMs over Tailscale) on omarchy Linux hosts as:
 
 - a pool of **[Amp](https://ampcode.com) self-hosted orbs** (general-purpose
-  and mobile-development), and
+  and mobile-development),
 - **ephemeral GitHub Actions runners** (one microVM per job, via GARM), with a
-  shared Bazel remote cache.
+  shared Bazel remote cache, and
+- **desktops for self-hosted [OpenMausBot](https://www.openmausbot.com) agents**
+  (long-lived microVMs that hold each bot's desktop container), with Kody and
+  Executor as their MCP servers.
 
-The two workloads share srv but use separate images, Tailscale tags and VM
-name prefixes, so neither can disturb the other.
+The workloads share srv but use separate images or VM name prefixes, so none
+can disturb the others.
 
 | Directory | What |
 |---|---|
@@ -17,6 +20,7 @@ name prefixes, so neither can disturb the other.
 | `srv-orbs/mobile/` | `amp-orb-mobile` and its provider: a `-mobile` guest kernel (binder, ashmem, dma-buf heaps, extra netfilter, PSI) and an image with Android (SDK, redroid, expo-device-hub, agent-device) and iOS (Swift 6.4, xtool, Darwin SDK from your Xcode .xip, pymobiledevice3, `expo-ios`) tooling. Expo/React Native iOS apps build in the orb on Linux. See `srv-orbs/mobile/README.md`. |
 | `srv-mobile-host/` | A USB-attached iPhone shared by mobile orbs: `pmd3-tunneld` and `iphone-broker` (exclusive leases over the tailnet, development signing, install, launch, screenshots, HID input, logs, port forwards). See `srv-mobile-host/README.md`. |
 | `srv-gha/` | Ephemeral GitHub Actions runners: GARM config and launchd install for winstons-mac-mini, the `garm-provider-srv` adapter, the `gha-runner` image builder, and the bazel-remote unit. See `srv-gha/README.md`. |
+| `srv-omb/` | OpenMausBot on winstons-mac-mini with its models on CLIProxyAPI, Kody and Executor as MCP servers, and the srv VMs that host the bots' desktops. See `srv-omb/README.md`. |
 | `host/` | srv's `images.json`, an `srv.env` template, local srv patches, host sysctl settings, the public relay (`host/relay`) and the CLIProxyAPI model proxy on winstons-mac-mini, including clearing rate-limit cooldowns after a usage reset. See `host/cliproxyapi/README.md`. |
 
 ## Configure
@@ -104,7 +108,7 @@ it as already applied, or stops because it no longer applies.
 `srv-front` runs on `winstons-mac-mini` as the LaunchDaemon `system/srv-front`
 (role account `_srvfront`). It joins the tailnet as its own `tag:srv` node,
 `srv-front` (`SRV_FRONT_HOST`), and is the control-plane endpoint of both orb
-dispatchers and the GARM provider; `ssh srv …` still goes straight to this
+dispatchers and the GARM provider; `ssh srv-1 …` still goes straight to this
 host's backend. If the frontend is down, running VMs are unaffected, but orb
 spawn/pause/delete and runner creation fail until it is back. Setup follows
 "Run on macOS" in srv's `docs/getting-started/multi-host.md`. winstons-mac-mini
@@ -130,7 +134,7 @@ the same srv revision.
 | State | `/usr/local/var/srv-front` (tailnet identity and SSH host key; 0700 `_srvfront`) |
 | Log | `/usr/local/var/log/srv-front.log` |
 | Backend trust | `SRV_TRUSTED_FRONTENDS=<frontend stable node ID>` in `/etc/srv/srv.env` on each backend, then restart `srv` |
-| Clients | `srv-orbs` and `garm` pin the frontend's SSH host key in their `~/.ssh/known_hosts` (the dispatcher uses `StrictHostKeyChecking=yes`) |
+| Clients | `srv-orbs` and `garm` pin the frontend's SSH host key in their known_hosts (the dispatcher uses `StrictHostKeyChecking=yes`) |
 
 Build the frontend from **the same srv revision as the backends**: the router
 forwards commands, and a newer frontend sends ones an older backend doesn't
@@ -228,6 +232,9 @@ Where they live (never in this repo):
   passed to `iphone-broker` as systemd credentials.
   `/var/lib/iphone-broker/signing/key.pem` is the broker's development
   signing key.
+- winstons-mac-mini: OpenMausBot's engine keys and MCP sign-ins in
+  `~/.openmausbot`; Kody's admin token and master key and Executor's keys in
+  their Docker volumes.
 
 ## License
 
