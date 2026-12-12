@@ -37,6 +37,10 @@ prev=$live.prev
 build=$SRV_SRC_DIR/images/arch-base/build.sh
 [[ -x $build ]] || { echo "srv image build script not found at $build (SRV_SRC_DIR)" >&2; exit 1; }
 mv --help | grep -q -- --exchange || { echo "mv has no --exchange (coreutils 9.5+ needed)" >&2; exit 1; }
+# srv's arch-base build copies its overlay with the checkout's owner unless
+# patch 0004 is applied (README: srv patches).
+grep -q -- '--chown=root:root "${SCRIPT_DIR}/overlay/"' "$build" ||
+	{ echo "$build lacks host/srv/patches/0004 (overlay owned by root)" >&2; exit 1; }
 
 as_user() { sudo -u "$user" -H "$@"; }
 remote() { local h=$1; shift; as_user ssh -o BatchMode=yes "$h" "$@"; }
@@ -49,6 +53,13 @@ for h in "${hosts[@]}"; do
 done
 
 step "staging $next"
+# An interrupted build can leave its rootfs (and arch-chroot's /dev, /proc and
+# /sys bind mounts) mounted inside the old staging tree; rm -rf would follow them.
+if findmnt -rno TARGET | grep -qF "$next/"; then
+	echo "something is still mounted under $next:" >&2
+	findmnt -rno TARGET | grep -F "$next/" >&2
+	exit 1
+fi
 rm -rf "$next"
 install -d -m 0755 "$next" "$next/arch-base"
 # Keep the kernel tarball and the built tree: the kernel then only relinks.

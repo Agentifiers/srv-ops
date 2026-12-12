@@ -1,0 +1,28 @@
+From 5d1534ff18d87a2145a6e4e538c09b1546f94382 Mon Sep 17 00:00:00 2001
+From: Ben Kraus <ben@agentifiers.com>
+Date: Fri, 11 Dec 2026 21:24:19 -0700
+Subject: [PATCH] arch-base: copy the overlay into the rootfs as root:root
+
+rsync -a kept the checkout owner of overlay/ (the user who cloned srv) on the guest's /, /etc and /root and on every overlay file. In the orb image that UID is the unprivileged user, who could then replace anything in /etc.
+---
+ images/arch-base/build.sh | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/images/arch-base/build.sh b/images/arch-base/build.sh
+index 41b2e42..8760604 100755
+--- a/images/arch-base/build.sh
++++ b/images/arch-base/build.sh
+@@ -430,7 +430,9 @@ build_rootfs() {
+ 	pacstrap -C "${PACMAN_CONFIG_PATH}" -K -c "${ROOTFS_MOUNT_DIR}" "${ROOTFS_PACKAGES[@]}"
+ 	install_kernel_modules
+ 
+-	rsync -a "${SCRIPT_DIR}/overlay/" "${ROOTFS_MOUNT_DIR}/"
++	# The overlay is a checkout owned by whoever cloned srv; without --chown the
++	# guest's /, /etc and /root (and every overlay file) get that UID.
++	rsync -a --chown=root:root "${SCRIPT_DIR}/overlay/" "${ROOTFS_MOUNT_DIR}/"
+ 	install_pi
+ 	install_agent_browser
+ 	bootstrap_lazyvim
+-- 
+2.56.0
+
