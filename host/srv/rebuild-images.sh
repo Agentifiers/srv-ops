@@ -12,7 +12,7 @@
 # $SRV_IMAGES_FILE and srv.env's SRV_BASE_* name exists in the new tree. Then
 # the trees are swapped atomically (mv --exchange), here and on each HOST in
 # turn; the old tree stays as $SRV_IMAGES_DIR.prev until the next run. Roll back
-# a host with `sudo mv --exchange $SRV_IMAGES_DIR.prev $SRV_IMAGES_DIR`.
+# a host with `sudo mv -T --exchange $SRV_IMAGES_DIR.prev $SRV_IMAGES_DIR`.
 #
 # Running VMs keep their own disks; new VMs and restarts use the new images.
 # HOSTs are reached over SSH as the user who ran sudo, with sudo there; their
@@ -95,16 +95,16 @@ while IFS= read -r img; do
 done < <(find "$next" -name rootfs-base.img)
 
 step "swapping $live on $(hostname)"
-mv --exchange "$next" "$live"
+mv -T --exchange "$next" "$live"
 rm -rf "$prev"
-mv "$next" "$prev"
+mv -T "$next" "$prev"
 
 for h in "${hosts[@]}"; do
 	step "copying to $h"
 	remote "$h" "sudo -n rm -rf '$next' && sudo -n install -d -m 0755 '$next'"
 	rsync -aH --sparse --numeric-ids --delete --exclude='/*/work/' --exclude='.build.lock' \
 		-e "sudo -u $user -H ssh -o BatchMode=yes" --rsync-path='sudo -n rsync' "$live/" "$h:$next/"
-	remote "$h" "sudo -n mv --exchange '$next' '$live' && sudo -n rm -rf '$prev' && sudo -n mv '$next' '$prev'"
+	remote "$h" "sudo -n mv -T --exchange '$next' '$live' && sudo -n rm -rf '$prev' && sudo -n mv -T '$next' '$prev'"
 done
 
 step "done"
