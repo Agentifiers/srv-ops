@@ -80,6 +80,17 @@ known_orb() {
 	grep -qlF "\"orb_id\": \"$1\"" "${SRV_ORB_STATE_DIR%/}"/orb-*.json 2>/dev/null
 }
 
+# fenced ORB_ID: the orb's record is an uncertain create ("phase": "creating"),
+# which srv-orb-dispatch refuses every operation on until an operator
+# reconciles it, so stopping it can never succeed.
+fenced() {
+	local f
+	while IFS= read -r f; do
+		grep -qF '"phase": "creating"' "$f" && return 0
+	done < <(grep -lF "\"orb_id\": \"$1\"" "${SRV_ORB_STATE_DIR%/}"/orb-*.json 2>/dev/null)
+	return 1
+}
+
 dispatch() {
 	local id="${ORB_ID:?ORB_ID is not set}" op="${ORB_OPERATION:?ORB_OPERATION is not set}"
 	local marker current snap_build orb_build rc
@@ -130,6 +141,11 @@ reap() {
 			[[ -f $marker ]] || exit 0
 			read -r since id <"$marker"
 			((now - since >= HOURS * 3600)) || exit 0
+			if fenced "$id"; then
+				log "pause $id: its create outcome is unknown (dispatch record still \"creating\"), so it cannot be stopped; dropping its keep-alive marker. Delete its Amp thread (README: Known limits)."
+				rm -f "$marker"
+				exit 0
+			fi
 			log "pause $id: idle since $(date -d "@$since" --iso-8601=seconds); stopping the VM"
 			rc=0
 			env -u ORB_SNAPSHOT_ID -u ORB_TOKEN ORB_OPERATION=pause ORB_ID="$id" "$REAL" || rc=$?

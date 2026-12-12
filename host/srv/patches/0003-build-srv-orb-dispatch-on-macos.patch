@@ -1,0 +1,58 @@
+From: Winston <winston@winston.localdomain>
+Subject: [PATCH] Build srv-orb-dispatch on macOS
+
+srv-orb-dispatch disabled core dumps with prctl(PR_SET_DUMPABLE), which only
+exists on Linux, so the dispatcher could not build for darwin. Move the call
+behind disableCoreDumps(): coredump_linux.go keeps prctl; coredump_other.go sets
+RLIMIT_CORE to 0 (soft and hard), which keeps ORB_TOKEN out of core files on
+macOS. Linux behaviour is unchanged.
+
+---
+diff --git a/cmd/srv-orb-dispatch/coredump_linux.go b/cmd/srv-orb-dispatch/coredump_linux.go
+new file mode 100644
+index 0000000..54e9c00
+--- /dev/null
++++ b/cmd/srv-orb-dispatch/coredump_linux.go
+@@ -0,0 +1,11 @@
++//go:build linux
++
++package main
++
++import "golang.org/x/sys/unix"
++
++// disableCoreDumps keeps ORB_TOKEN out of core files and ptrace by other
++// processes of the same user.
++func disableCoreDumps() error {
++	return unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0)
++}
+diff --git a/cmd/srv-orb-dispatch/coredump_other.go b/cmd/srv-orb-dispatch/coredump_other.go
+new file mode 100644
+index 0000000..5503db0
+--- /dev/null
++++ b/cmd/srv-orb-dispatch/coredump_other.go
+@@ -0,0 +1,12 @@
++//go:build !linux
++
++package main
++
++import "golang.org/x/sys/unix"
++
++// disableCoreDumps keeps ORB_TOKEN out of core files where prctl(PR_SET_DUMPABLE)
++// does not exist (macOS): a zero RLIMIT_CORE, hard limit included, so neither
++// this process nor anything it starts can raise it again.
++func disableCoreDumps() error {
++	return unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0})
++}
+diff --git a/cmd/srv-orb-dispatch/main.go b/cmd/srv-orb-dispatch/main.go
+index c3600c1..281bf72 100644
+--- a/cmd/srv-orb-dispatch/main.go
++++ b/cmd/srv-orb-dispatch/main.go
+@@ -79,7 +79,7 @@ func main() {
+ 		fmt.Fprintln(os.Stderr, "usage: srv-orb-dispatch [init | bind ORB_ID UUID | cancel ORB_ID REQUEST | retire ORB_ID UUID | fresh-start ORB_ID RETIRED_UUID]")
+ 		os.Exit(2)
+ 	}
+-	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
++	if err := disableCoreDumps(); err != nil {
+ 		fmt.Fprintln(os.Stderr, "srv-orb: disable core dumps:", err)
+ 		os.Exit(1)
+ 	}

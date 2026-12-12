@@ -152,6 +152,9 @@ kernel without ashmem: `redroid-down --wipe`, then
 
 ## Provider
 
+The mobile provider runs on winstons-mac-mini with the main one; `../install-macos.sh`
+installs both (see `../README.md`, "Provider on the Mac"). On Linux:
+
 ```bash
 sudo ../install.sh install     # units, drop-ins, /etc/srv-orbs{,-mobile}.env from site.env
 # add AMP_ORB_PROVIDER_TOKEN (Amp workspace Settings -> Orbs, the mobile provider) to /etc/srv-orbs-mobile.env

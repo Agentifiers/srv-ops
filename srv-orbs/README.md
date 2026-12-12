@@ -30,7 +30,7 @@ user skills in `~/.config/agents/skills/pstack`, so no repository needs to
 vendor it.
 
 ```
-Amp ──jobs──> amp orb provider (srv-orbs.service, user srv-orbs)
+Amp ──jobs──> amp orb provider (LaunchDaemon srv-orbs on winstons-mac-mini, user _srvorbs)
                 └─ srv-orb-dispatch ──ssh $SRV_FRONT_HOST orb new/start/stop/delete-proof──> srv-front ──> srv backend
                                      └─ vsock bootstrap ──> guest: amp orb bootstrap
 guest boot ──> amp-orb-tailscale.service: amp orb id-token → tailscale up (ephemeral, $ORB_TAILSCALE_TAGS, --ssh)
@@ -53,6 +53,8 @@ guest boot ──> amp-orb-tailscale.service: amp orb id-token → tailscale up 
 | `systemd/srv-orbs.service.d-keepalive.conf` | `/etc/systemd/system/srv-orbs.service.d/keepalive.conf`: dispatch through `srv-orb-keepalive` (see [Keep-alive](#keep-alive)). |
 | `keepalive/srv-orb-keepalive` | `/usr/local/bin/srv-orb-keepalive`, the dispatch program of both providers. |
 | `keepalive/srv-orb-keepalive-reap@.{service,timer}` | `/etc/systemd/system/`; enable one per provider: `srv-orb-keepalive-reap@srv-orbs.timer`, `srv-orb-keepalive-reap@srv-orbs-mobile.timer`. |
+| `install-macos.sh` | Installs both providers on winstons-mac-mini: role account `_srvorbs`, the Amp CLI in `/usr/local/var/srv-orbs/.amp`, `srv-orb-dispatch`, `srv-orb-keepalive`, env files in `/usr/local/etc/srv-orbs/`, image manifests, and LaunchDaemons `srv-orbs`, `srv-orbs-mobile` and `srv-orb-keepalive-reap.<provider>` (every 10 min). See [Provider on the Mac](#provider-on-the-mac). |
+| `launchd/with-env` | `/usr/local/libexec/srv-orbs/with-env`: loads a provider env file and execs the command, as systemd's `EnvironmentFile=` does. |
 
 The coredump drop-in is needed because upstream's unit won't start when crash dumps are
 piped to a collector, such as `systemd-coredump`. The
@@ -76,7 +78,47 @@ sudo ./build-image.sh
 srv refuses to clone a base image that is still attached to a loop device, so
 unmount any inspection mounts before orbs spawn.
 
-## Provider
+## Provider on the Mac
+
+Both providers run on winstons-mac-mini, next to srv-front and GARM, so no srv
+backend is a single point of failure for Amp. They moved there from omarchy-1
+on 2026-12-11; omarchy-1's systemd units are disabled.
+
+```sh
+# srv source at the deployed revision, with ../host/srv/patches/0003 applied
+GOTOOLCHAIN=auto CGO_ENABLED=0 go build -trimpath -o DIR/srv-orb-dispatch ./cmd/srv-orb-dispatch
+brew install bash coreutils flock      # srv-orb-keepalive uses GNU date and sha256sum, and flock
+sudo ./install-macos.sh DIR
+```
+
+`DIR` holds `srv-orb-dispatch`, the provider env files `srv-orbs.env` and
+`srv-orbs-mobile.env` (as on Linux; the installer rewrites `SRV_ORB_STATE_DIR`
+and `SRV_ORB_IMAGE_MANIFEST` for the Mac), `known_hosts` with srv-front's line,
+`manifests/<image>/manifest.txt` for `amp-orb` and `amp-orb-mobile` (copied from
+an srv backend), and optionally `import/dispatch*` from stopped Linux providers.
+After an orb image rebuild, copy the new manifests to the Mac; the wrapper
+reads them on every dispatch, so the providers need no restart:
+
+```sh
+for i in amp-orb amp-orb-mobile; do
+  ssh omarchy-1.hub cat /var/lib/srv/images/$i/manifest.txt |
+    sudo tee /usr/local/var/srv-orbs/images/$i/manifest.txt >/dev/null
+done
+```
+
+- **Amp CLI:** `/usr/local/var/srv-orbs/.amp/bin/amp`, owned by `_srvorbs` so
+  it can update itself.
+- **srv access:** `ssh srv-front` as `_srvorbs`, authenticated by the Mac's
+  tailnet identity; `~_srvorbs/.ssh/known_hosts` pins srv-front. srv checks
+  orb ownership by login, so the Mac manages orbs any of your devices created.
+- **State:** `/usr/local/var/srv-orbs/dispatch` and `dispatch-mobile` (plus
+  `-keepalive`). Back it up together with srv's state. Never hand-edit it.
+- **Logs:** `/usr/local/var/log/srv-orbs.log` and `srv-orbs-mobile.log` (reaps
+  log there too).
+
+## Provider on Linux
+
+The original setup, still what `install.sh` installs:
 
 ```sh
 go build -o /tmp/srv-orb-dispatch "$SRV_SRC_DIR"/cmd/srv-orb-dispatch
@@ -109,10 +151,14 @@ Both providers therefore dispatch through `srv-orb-keepalive`:
   running and restarts only Amp's bootstrap with the new token.
 - **Delete** and **snapshot pauses** go straight to `srv-orb-dispatch`
   (a snapshot needs a stopped source).
-- **Reap:** every 10 minutes `srv-orb-keepalive-reap@<provider>.timer` really
+- **Reap:** every 10 minutes `srv-orb-keepalive-reap.<provider>` (launchd on the
+  Mac; `srv-orb-keepalive-reap@<provider>.timer` on Linux) really
   pauses (stops) orbs whose last pause is `ORB_KEEPALIVE_HOURS` old
   (`SRV_ORB_KEEPALIVE_HOURS` in the provider env, default 24; `0` disables
-  keep-alive). `srv-orb-keepalive status` lists kept-alive orbs.
+  keep-alive). `srv-orb-keepalive status` lists kept-alive orbs. An orb whose
+  dispatch record is still an uncertain create (`"phase": "creating"`, see
+  Known limits) cannot be stopped, so the reaper drops its marker with a log
+  line instead of retrying every 10 minutes.
 
 Kept-alive orbs hold their full RAM (`ORB_RAM`, `MOBILE_ORB_RAM`) until reaped
 or deleted; size `ORB_KEEPALIVE_HOURS` to the host.
@@ -252,12 +298,15 @@ Shell in with `ssh root@amp-<thread-id>`.
   the outcome as unknown (upstream design). The thread's orb ID stays fenced:
   delete that thread and start a new one. The VM may exist anyway: it runs
   without a bootstrap, holds its full RAM and retries `amp orb id-token`
-  every 3 s forever. Such a record in `/var/lib/srv-orbs/dispatch` has
-  `"phase": "creating"` and no `host`; if its `name` shows up in
-  `srv-front list`, delete the VM as `srv-orbs` with
-  `ssh srv-front delete <host>/<name>` and leave the record alone. On
+  every 3 s forever. Such a record in `/usr/local/var/srv-orbs/dispatch` has
+  `"phase": "creating"`; if its `name` shows up in
+  `srv-front orb list`, delete the VM as `_srvorbs` with
+  `sudo -u _srvorbs -H ssh srv-front delete <host>/<name>` and leave the record alone. On
   2026-12-02 this removed `orb-41f074e7…` and `orb-808f14de…` from omarchy-2
-  (creates from 2026-11-20 and 2026-11-24).
+  (creates from 2026-11-20 and 2026-11-24), and on 2026-12-11
+  `orb-5beffacc…` from omarchy-1 (a create from 2026-11-26 that had
+  failed with `could not determine outbound interface`). That day five
+  records were in this state; the other four had no VM on any backend.
 - **Joining takes a few seconds.** The node comes up after `amp orb bootstrap`
   connects, about 10 s after boot. A command the agent runs immediately on
   wake can still see `Logged out`.
