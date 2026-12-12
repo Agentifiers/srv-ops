@@ -14,31 +14,60 @@ GitHub ──webhook──> relay (host/relay) /webhooks ──tailnet──> ga
                                garm-provider-srv ──ssh SRV_FRONT_HOST new gha-… --image GHA_RUNNER_IMAGE (srv-front places it)
                                                │ Tailscale SSH root@gha-…: runner install script
                                                v
-                       runner VM (SITE_TAG_GHA) ──> metadata/callback GARM_IP:GARM_API, bazel-remote HOST_IP:GRPC
+                       runner VM (SITE_TAG_GHA) ──> metadata/callback GARM_IP:GARM_API, bazel-remote BAZEL_REMOTE_IP:GRPC (Mac)
 ```
 
 Uppercase names refer to `site.env` settings (`GARM_WEBHOOK_BASE_URL`,
-`GARM_TAILNET_IP`, `SITE_HOST_TAILNET_IP`, `GARM_API_PORT`, `BAZEL_REMOTE_GRPC_PORT`, ...).
-GARM runs on winstons-mac-mini; bazel-remote, the image builder and garm-cli
+`GARM_TAILNET_IP`, `BAZEL_REMOTE_TAILNET_IP`, `GARM_API_PORT`, `BAZEL_REMOTE_GRPC_PORT`, ...).
+GARM and bazel-remote run on winstons-mac-mini; the image builder and garm-cli
 stay on the srv host omarchy-1.
 
 ## Components
 
 | Piece | Where |
 |---|---|
-| Site settings | `../site.env` (from `../site.env.example`): `GARM_TAILNET_IP`, `GARM_API_PORT`, `SITE_HOST_TAILNET_IP`, `BAZEL_REMOTE_GRPC_PORT`, `BAZEL_REMOTE_HTTP_PORT`, `SITE_HOST_TS_NAME`, `SITE_TAILNET_DNS` |
-| Renderer | `install.sh render [DIR]` writes the bazel-remote unit, the GARM config, provider config and `garm.plist` with `@VAR@` placeholders filled from `site.env`; `sudo ./install.sh install` installs only bazel-remote's unit on the srv host. GARM is installed on the Mac with `install-garm-macos.sh` ("GARM on the Mac") |
+| Site settings | `../site.env` (from `../site.env.example`): `GARM_TAILNET_IP`, `GARM_API_PORT`, `BAZEL_REMOTE_TAILNET_IP`, `BAZEL_REMOTE_GRPC_PORT`, `BAZEL_REMOTE_HTTP_PORT`, `BAZEL_REMOTE_DIR`, `SITE_TAILNET_DNS` |
+| Renderer | `install.sh render [DIR]` writes `bazel-remote.plist`, the GARM config, provider config and `garm.plist` with `@VAR@` placeholders filled from `site.env`. Both are installed on the Mac: GARM with `install-garm-macos.sh` ("GARM on the Mac"), bazel-remote with `install-bazel-remote-macos.sh` ("Bazel cache on the Mac") |
 | Runner image builder | `build-image.sh` → `$SRV_IMAGES_DIR/$GHA_RUNNER_IMAGE/` (registered in `/etc/srv/images.json`). Guests get `SRV_GUEST_AUTH_TAGS=$SITE_TAG_GHA` |
 | Provider | `garm-provider-srv/` → `/usr/local/lib/garm/garm-provider-srv` on the Mac (darwin/arm64), config `garm/provider-srv.toml` (`srv_host = $SRV_FRONT_HOST`, `default_image = $GHA_RUNNER_IMAGE`) rendered to `/usr/local/etc/garm/provider-srv.toml`. `_garm`'s `known_hosts` pins the frontend's host key. |
 | GARM v0.2.1 | LaunchDaemon `system/garm` on winstons-mac-mini (role account `_garm`), `garm/config.toml.example` → rendered to `/usr/local/etc/garm/config.toml` (fill in the JWT secret and DB passphrase), DB `/usr/local/var/garm/garm.db`. `garm-cli` runs on omarchy-1 (`/usr/local/bin/garm-cli`) |
 | Webhook ingress | `../host/relay`: a public HTTPS relay that forwards only `/webhooks/*` over Tailscale to GARM on the Mac (`$GARM_TAILNET_IP:$GARM_API_PORT`; the API and UI are not exposed publicly). GitHub gives up on a delivery after 10 s, and GARM creates runners only from `queued` deliveries; Tailscale Funnel took 7–8 s per delivery and lost jobs, so it is no longer used. |
-| Bazel cache | bazel-remote v2.6.4, `systemd/bazel-remote.service`, btrfs subvolume `$BAZEL_REMOTE_DIR` (excluded from snapper root snapshots, compression off), max `$BAZEL_REMOTE_MAX_SIZE_GIB` GiB, gRPC `$SITE_HOST_TAILNET_IP:$BAZEL_REMOTE_GRPC_PORT`, HTTP `:$BAZEL_REMOTE_HTTP_PORT` |
+| Bazel cache | bazel-remote v2.6.4, LaunchDaemon `system/bazel-remote` on winstons-mac-mini (role account `_bazelremote`), cache `$BAZEL_REMOTE_DIR` on the external OWC Envoy Ultra, max `$BAZEL_REMOTE_MAX_SIZE_GIB` GiB, gRPC `$BAZEL_REMOTE_TAILNET_IP:$BAZEL_REMOTE_GRPC_PORT`, HTTP `:$BAZEL_REMOTE_HTTP_PORT` (see "Bazel cache on the Mac") |
 | Secrets | Keep the GARM admin credentials, bazel-remote's `ci` password, and the GitHub App private keys (`*.pem`) outside the repo in a 0600 directory of the admin user, e.g. `~/.config/srv-gha/` |
 
 Release checksums (sha256):
 - `garm-cli-linux-amd64.tgz`: `983fa54557f3f5ce3aa1eeb2387499f5f823d14512a0559ba888667bc3b3e88e` (garm-cli on omarchy-1)
 - `garm-linux-amd64.tgz`: `11176acb8a725f914b9b947891b4837d374fb616195562cc0ad45a7be8b6c746` (not installed anywhere; the release's linux build of the commit the Mac's `garm` is built from)
-- `bazel-remote-2.6.4-linux-amd64`: `6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876` (the release publishes no checksums; this was recorded at install time)
+- `bazel-remote-2.6.4-darwin-arm64`: `ebde44a9dd6fd645b1ee36b6bf5fe141c3e5aa193ae59f031b50cc390cd1a0a2` (the release publishes no checksums; recorded at install time, 2026-12-11)
+- `bazel-remote-2.6.4-linux-amd64`: `6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876` (the earlier omarchy-1 install; same release)
+
+## Bazel cache on the Mac
+
+bazel-remote moved from omarchy-1 to winstons-mac-mini on 2026-12-11, so CI's
+cache doesn't depend on one srv backend, and it lives on the Mac's fast
+external drive.
+
+```sh
+curl -fLO https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-darwin-arm64
+shasum -a 256 bazel-remote-2.6.4-darwin-arm64     # compare with the checksum above
+mv bazel-remote-2.6.4-darwin-arm64 DIR/bazel-remote
+./install.sh render DIR                            # DIR/bazel-remote.plist
+. ~/.config/srv-gha/bazel-remote.env               # BAZEL_REMOTE_USER (ci) and BAZEL_REMOTE_PASSWORD
+htpasswd -nbB "$BAZEL_REMOTE_USER" "$BAZEL_REMOTE_PASSWORD" > DIR/htpasswd
+sudo ./install-bazel-remote-macos.sh DIR
+```
+
+| Piece | Where |
+|---|---|
+| Binary | `/usr/local/bin/bazel-remote` (darwin/arm64) |
+| Cache | `$BAZEL_REMOTE_DIR` (`/Volumes/OWC Envoy Ultra/bazel-remote.noindex`; `.noindex` keeps Spotlight out). launchd runs bazel-remote only while that path exists, so it stops if the drive is unmounted and comes back with it. |
+| Listeners | `127.0.0.1:$BAZEL_REMOTE_GRPC_PORT` and `:$BAZEL_REMOTE_HTTP_PORT`; `tailscale serve --tcp` publishes both on the Mac's tailnet IP |
+| Auth | `/usr/local/etc/bazel-remote/htpasswd` (`ci`); reads are open, writes need `ci` |
+| Log | `/usr/local/var/log/bazel-remote.log` |
+| macOS privacy | macOS blocks writes to an external volume (TCC "Removable Volumes") from a daemon unless the binary has **Full Disk Access**: System Settings → Privacy & Security → Full Disk Access → `bazel-remote` on. The grant is tied to the binary, so replacing it (an upgrade) needs the switch turned on again; until then the log shows `mkdir …: operation not permitted`. |
+
+omarchy-1's systemd `bazel-remote` is disabled and its empty cache subvolume
+left in place.
 
 ## GARM on the Mac
 
@@ -179,9 +208,10 @@ Each org or repo gets one pool, for example:
 
 GARM caps each pool separately and has no "unlimited" value (0 blocks every
 runner), so 1000 means effectively uncapped. What bounds CI is srv's RAM
-budget, enforced at admission on each backend (omarchy-1 and omarchy-2 behind
-srv-front, about 503 GiB each, so roughly 20 concurrent 24 GiB runners per
-host minus what orbs reserve). Two risks remain: CI can fill both hosts'
+budget, enforced at admission on each backend (omarchy-1 and omarchy-2, about
+503 GiB each, and omarchy-3, about 755 GiB, behind srv-front, so roughly 20
+concurrent 24 GiB runners per 503 GiB host and 30 on omarchy-3, minus what
+orbs reserve). Two risks remain: CI can fill every host's
 budgets so orb spawns fail, and once busy runners outnumber a host's 28
 physical cores, CPU-bound steps slow down markedly (~2× was measured). Each
 warm idle runner saves a job the boot but keeps its 24 GiB reserved while no
@@ -291,9 +321,9 @@ by hand. Example policy fragment with the default tags (`SITE_TAG_SRV=tag:srv`,
 ],
 "grants": [
   // CI VMs only need GARM on the Mac (GARM_TAILNET_IP, here 100.64.0.20) and
-  // bazel-remote on the srv host (SITE_HOST_TAILNET_IP, here 100.64.0.10).
+  // bazel-remote on the Mac (BAZEL_REMOTE_TAILNET_IP, here also 100.64.0.20).
   {"src": ["tag:gha"], "dst": ["100.64.0.20"], "ip": ["tcp:9997"]},
-  {"src": ["tag:gha"], "dst": ["100.64.0.10"], "ip": ["tcp:9092"]}
+  {"src": ["tag:gha"], "dst": ["100.64.0.20"], "ip": ["tcp:9092"]}
 ]
 ```
 
@@ -301,7 +331,7 @@ The tailnet currently uses the default allow-all grant (`src * → dst *`), so
 `$SITE_TAG_GHA` VMs can reach every other tailnet node. srv's control plane
 rejects tagged callers, so a CI VM cannot drive srv either way, but replacing
 allow-all with explicit grants like the ones above restricts CI egress to
-`$GARM_TAILNET_IP` on `$GARM_API_PORT` and `$SITE_HOST_TAILNET_IP` on
+`$GARM_TAILNET_IP` on `$GARM_API_PORT` and `$BAZEL_REMOTE_TAILNET_IP` on
 `$BAZEL_REMOTE_GRPC_PORT`.
 
 ## Rebuilding the image

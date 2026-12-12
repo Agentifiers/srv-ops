@@ -14,7 +14,7 @@ umask 022
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../common/site-env.sh"
-site_env_load SITE_HOST_TAILNET_IP BAZEL_REMOTE_GRPC_PORT SRV_IMAGES_DIR GHA_RUNNER_IMAGE
+site_env_load BAZEL_REMOTE_TAILNET_IP BAZEL_REMOTE_GRPC_PORT SRV_IMAGES_DIR GHA_RUNNER_IMAGE
 BASE_DIR="${BASE_DIR:-$SRV_IMAGES_DIR/arch-base}"
 OUTPUT_DIR="${OUTPUT_DIR:-$SRV_IMAGES_DIR/$GHA_RUNNER_IMAGE}"
 ROOTFS_SIZE="${ROOTFS_SIZE:-}"
@@ -32,7 +32,7 @@ RUNNER_SHA256=08e9ccb3604d2462c24b5e33604dc30810296ca15cc65f23cffd4317eb144c37
 RUNNER_URL="https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz"
 RUNNER_UID=1001
 BAZEL_PREWARM_VERSION=9.3.1
-BAZEL_REMOTE_GRPC="grpc://$SITE_HOST_TAILNET_IP:$BAZEL_REMOTE_GRPC_PORT"
+BAZEL_REMOTE_GRPC="grpc://$BAZEL_REMOTE_TAILNET_IP:$BAZEL_REMOTE_GRPC_PORT"
 
 # arch-base already ships docker, git, go, jq, curl and gcc. docker-buildx is
 # the plugin docker/setup-buildx-action requires. icu, krb5, openssl and zlib

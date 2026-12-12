@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- bazel-remote on winstons-mac-mini (role account _bazelremote); rendered by install.sh, installed by install-bazel-remote-macos.sh. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>bazel-remote</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/bazel-remote</string>
+		<string>--dir</string>
+		<string>@BAZEL_REMOTE_DIR@</string>
+		<string>--max_size</string>
+		<string>@BAZEL_REMOTE_MAX_SIZE_GIB@</string>
+		<string>--storage_mode</string>
+		<string>zstd</string>
+		<string>--grpc_address</string>
+		<string>127.0.0.1:@BAZEL_REMOTE_GRPC_PORT@</string>
+		<string>--http_address</string>
+		<string>127.0.0.1:@BAZEL_REMOTE_HTTP_PORT@</string>
+		<string>--htpasswd_file</string>
+		<string>/usr/local/etc/bazel-remote/htpasswd</string>
+		<string>--allow_unauthenticated_reads</string>
+	</array>
+	<key>UserName</key>
+	<string>_bazelremote</string>
+	<key>GroupName</key>
+	<string>_bazelremote</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<!-- The cache is on an external volume: run only while it is mounted. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>@BAZEL_REMOTE_DIR@</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>HardResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>65536</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/usr/local/var/log/bazel-remote.log</string>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/log/bazel-remote.log</string>
+</dict>
+</plist>
