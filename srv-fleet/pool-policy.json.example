@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "description": "Shared capacity governance across omarchy-1..3 so autonomous T3 Leads never starve srv-orbs, srv-gha, or iphone-broker.",
+  "hosts": {
+    "omarchy-1": {
+      "reserved_system_ram_mib": 16384,
+      "pinned_services": ["iphone-broker", "image-builder"],
+      "btrfs_min_free_gib": 80
+    },
+    "omarchy-2": {
+      "reserved_system_ram_mib": 16384,
+      "pinned_services": [],
+      "btrfs_min_free_gib": 80
+    },
+    "omarchy-3": {
+      "reserved_system_ram_mib": 16384,
+      "pinned_services": [],
+      "btrfs_min_free_gib": 120
+    }
+  },
+  "pools": {
+    "srv-fleet": {
+      "max_vms": @FLEET_POOL_MAX_VMS@,
+      "max_ram_mib": @FLEET_POOL_MAX_RAM_MIB@,
+      "admission_retry_exit_code": 3,
+      "max_vm_name_len": 40
+    },
+    "srv-orbs": {
+      "note": "Managed by srv-orb-keepalive (24h TTL)"
+    },
+    "srv-gha": {
+      "note": "Ephemeral GARM CI runners"
+    }
+  }
+}

@@ -14,5 +14,9 @@
   "@MOBILE_TEST_IMAGE@": {
     "kernel": "@SRV_IMAGES_DIR@/mobile-kernel/vmlinux",
     "rootfs": "@SRV_IMAGES_DIR@/@MOBILE_TEST_IMAGE@/rootfs-base.img"
+  },
+  "@FLEET_IMAGE@": {
+    "kernel": "@SRV_IMAGES_DIR@/@ORB_IMAGE@-base/vmlinux",
+    "rootfs": "@SRV_IMAGES_DIR@/@FLEET_IMAGE@/rootfs-base.img"
   }
 }

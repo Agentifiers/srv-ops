@@ -1,0 +1,23 @@
+# /etc/systemd/system/fleet-guest.service
+# Host-only VirtIO vsock control agent (:4050, accepts ONLY host CID 2).
+# Runs unprivileged as `user` with tmpfs /run/fleet (0700) so Chrome, ACP agents,
+# and /run/fleet/secrets share the same UID without exposing root privileges.
+# Not ordered after network-online.target so fleetd can bootstrap immediately.
+[Unit]
+Description=Agent Fleet Guest vsock Control Agent
+After=local-fs.target
+
+[Service]
+Type=simple
+User=user
+Group=user
+RuntimeDirectory=fleet
+RuntimeDirectoryMode=0700
+Environment=HOME=/home/user
+ExecStart=/usr/local/bin/fleet-guest serve --vsock-port 4050 --runtime-dir /run/fleet --cdp-url http://127.0.0.1:9222
+Restart=always
+RestartSec=1
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

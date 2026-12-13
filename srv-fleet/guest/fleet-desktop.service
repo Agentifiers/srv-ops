@@ -1,0 +1,20 @@
+# /etc/systemd/system/fleet-desktop.service
+# Headed Google Chrome Stable inside labwc + loopback wayvnc (:5900) + CDP (:9222).
+[Unit]
+Description=Agent Fleet Headed Browser Desktop (labwc + Chrome + wayvnc)
+After=local-fs.target fleet-guest.service
+Wants=fleet-guest.service
+
+[Service]
+Type=simple
+User=user
+Group=user
+RuntimeDirectory=fleet-desktop
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/fleet-desktop
+ExecStart=/usr/local/lib/srv/fleet-desktop-session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

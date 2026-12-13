@@ -24,7 +24,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 . "$ROOT/common/site-env.sh"
-site_env_load SRV_SRC_DIR SRV_IMAGES_DIR SRV_IMAGES_FILE ORB_IMAGE GHA_RUNNER_IMAGE MOBILE_ORB_IMAGE MOBILE_TEST_IMAGE
+site_env_load SRV_SRC_DIR SRV_IMAGES_DIR SRV_IMAGES_FILE ORB_IMAGE GHA_RUNNER_IMAGE MOBILE_ORB_IMAGE MOBILE_TEST_IMAGE FLEET_IMAGE
 
 [[ $(id -u) == 0 ]] || { echo "run with sudo" >&2; exit 1; }
 hosts=("$@")
@@ -80,6 +80,10 @@ step "$MOBILE_ORB_IMAGE"
 "$ROOT/srv-orbs/mobile/build-mobile-image.sh" --target orb
 step "$MOBILE_TEST_IMAGE"
 "$ROOT/srv-orbs/mobile/build-mobile-image.sh" --target test
+if jq -e --arg img "$FLEET_IMAGE" 'has($img)' "$SRV_IMAGES_FILE" >/dev/null 2>&1; then
+	step "$FLEET_IMAGE"
+	"$ROOT/srv-fleet/build-image.sh"
+fi
 
 step "checking the new tree"
 mapfile -t paths < <(
@@ -108,7 +112,8 @@ for h in "${hosts[@]}"; do
 done
 
 step "done"
-for img in "$ORB_IMAGE" "$MOBILE_ORB_IMAGE"; do
+for img in "$ORB_IMAGE" "$MOBILE_ORB_IMAGE" "$FLEET_IMAGE"; do
+	[[ -f $live/$img/manifest.txt ]] || continue
 	echo "$img manifest sha256: $(sha256sum <"$live/$img/manifest.txt" | cut -c1-16)"
 done
 echo "copy those manifests to winstons-mac-mini (srv-orbs/README.md, \"Provider on the Mac\")"

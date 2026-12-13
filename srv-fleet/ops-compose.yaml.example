@@ -1,0 +1,64 @@
+# Standalone Personal Ops stack on winstons-mac-mini (rendered by srv-fleet/install-ops-macos.sh
+# into $AGENTS_DIR/mcp/compose.yaml). Replaces srv-omb/mcp.compose.yaml.example without losing
+# existing Kody/Executor data: keeps `name: agents-mcp` so `agents-mcp_kody-data` and
+# `agents-mcp_executor-data` Docker volumes carry forward untouched.
+#
+# Security invariants:
+#   - All services bind strictly to 127.0.0.1 (never 0.0.0.0).
+#   - 1Password Connect (:8080) is NEVER published on Tailscale Serve or LAN.
+#   - 1password/connect-api and connect-sync are pinned to the same release tag.
+#   - 1password-credentials.json stays 0600 outside git and never mounts into VMs.
+name: agents-mcp
+
+services:
+  onepassword-connect-api:
+    image: 1password/connect-api:@OP_CONNECT_VERSION@
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:@OP_CONNECT_PORT@:8080'
+    volumes:
+      - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
+      - op-connect-data:/home/opuser/.op/data
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  onepassword-connect-sync:
+    image: 1password/connect-sync:@OP_CONNECT_VERSION@
+    init: true
+    restart: unless-stopped
+    volumes:
+      - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
+      - op-connect-data:/home/opuser/.op/data
+    depends_on:
+      - onepassword-connect-api
+
+  kody:
+    image: @KODY_IMAGE@
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:@KODY_PORT@:8080'
+    environment:
+      KODY_PUBLIC_URL: https://@AGENTS_FQDN@:@KODY_SERVE_PORT@
+    volumes:
+      - kody-data:/data
+
+  executor:
+    image: @EXECUTOR_IMAGE@
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:@EXECUTOR_PORT@:4400'
+    environment:
+      BETTER_AUTH_URL: https://@AGENTS_FQDN@:@EXECUTOR_SERVE_PORT@
+    volumes:
+      - executor-data:/app/data
+
+volumes:
+  op-connect-data:
+  kody-data:
+  executor-data:

@@ -1,0 +1,33 @@
+# /etc/systemd/system/srv-vsock-bridge.service
+# Bridges fleetd on winstons-mac-mini (over Tailscale) to jailed Firecracker
+# virtio-vsock sockets on this omarchy backend without putting VMs on Tailscale.
+#
+# Security invariants:
+#   - Listens strictly on @SITE_HOST_TAILNET_IP@:@FLEET_VSOCK_BRIDGE_PORT@ (never 0.0.0.0).
+#   - Authenticates every DIAL with /etc/srv/vsock-bridge.token (0640 root:srv).
+#   - Runs as unprivileged user `srv` (member of group `srv` matching Firecracker sockets).
+[Unit]
+Description=Agent Fleet Firecracker vsock Bridge
+After=network-online.target tailscaled.service srv.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=srv
+Group=srv
+ExecStart=/usr/local/bin/srv-vsock-bridge \
+  --listen @SITE_HOST_TAILNET_IP@:@FLEET_VSOCK_BRIDGE_PORT@ \
+  --token-file /etc/srv/vsock-bridge.token \
+  --jail-base @SRV_JAILER_BASE_DIR@ \
+  --data-dir @SRV_DATA_DIR@
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/srv/vsock-bridge.token
+ReadWritePaths=@SRV_JAILER_BASE_DIR@ @SRV_DATA_DIR@
+
+[Install]
+WantedBy=multi-user.target

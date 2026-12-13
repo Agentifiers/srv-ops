@@ -21,6 +21,7 @@ can disturb the others.
 | `srv-mobile-host/` | A USB-attached iPhone shared by mobile orbs: `pmd3-tunneld` and `iphone-broker` (exclusive leases over the tailnet, development signing, install, launch, screenshots, HID input, logs, port forwards). See `srv-mobile-host/README.md`. |
 | `srv-gha/` | Ephemeral GitHub Actions runners: GARM config and launchd install for winstons-mac-mini, the `garm-provider-srv` adapter, the `gha-runner` image builder, and the bazel-remote unit. See `srv-gha/README.md`. |
 | `srv-omb/` | OpenMausBot on winstons-mac-mini with its models on CLIProxyAPI, Kody and Executor as MCP servers, and the srv VMs that host the bots' desktops. See `srv-omb/README.md`. |
+| `srv-fleet/` | Personal Agent Fleet (`t3-personal` zero-secret/zero-Tailscale Firecracker image, `srv-vsock-bridge` on `omarchy-1..3`, standalone Kody + Executor + 1Password Connect, OpenMausBot decommission script, and shared-fleet capacity checks). See `srv-fleet/README.md`. |
 | `host/` | srv's `images.json`, an `srv.env` template, local srv patches, host sysctl settings, the public relay (`host/relay`) and the CLIProxyAPI model proxy on winstons-mac-mini, including clearing rate-limit cooldowns after a usage reset. See `host/cliproxyapi/README.md`. |
 
 ## Configure

@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Starts a full headed Google Chrome Stable browser inside labwc (Wayland) with
+# CDP on 127.0.0.1:9222 and wayvnc on 127.0.0.1:5900 (reachable ONLY over vsock
+# via fleetd's signed-ticket takeover proxy).
+#
+# Home-IP invariant: explicitly unsets proxy env vars so Chrome egresses directly
+# via srv's SRV_OUTBOUND_IFACE NAT (never via :3128 CONNECT or public relays).
+set -euo pipefail
+
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+
+export HOME=/home/user
+if [[ -n ${XDG_RUNTIME_DIR:-} && -w ${XDG_RUNTIME_DIR} ]]; then
+	export XDG_RUNTIME_DIR
+elif [[ -d "/run/user/$(id -u)" && -w "/run/user/$(id -u)" ]]; then
+	export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+else
+	export XDG_RUNTIME_DIR=/run/fleet-desktop
+fi
+export WLR_BACKENDS=headless
+export WLR_LIBINPUT_NO_DEVICES=1
+export ACCESSIBILITY_ENABLED=1
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config/fleet-chrome"
+chmod 700 "$XDG_RUNTIME_DIR"
+
+pids=()
+cleanup() {
+	for p in "${pids[@]}"; do
+		kill "$p" 2>/dev/null || true
+	done
+}
+trap cleanup EXIT TERM INT
+
+labwc &
+pids+=($!)
+
+for _ in $(seq 50); do
+	wayland_sock=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' -type s 2>/dev/null | head -1 || true)
+	if [[ -n $wayland_sock ]]; then
+		export WAYLAND_DISPLAY="$(basename "$wayland_sock")"
+		break
+	fi
+	sleep 0.1
+done
+[[ -n ${WAYLAND_DISPLAY:-} ]] || { echo "labwc failed to open Wayland display" >&2; exit 1; }
+
+if command -v wayvnc >/dev/null 2>&1; then
+	wayvnc --render-cursor 127.0.0.1 5900 &
+	pids+=($!)
+fi
+
+exec google-chrome \
+	--ozone-platform=wayland \
+	--user-data-dir="$HOME/.config/fleet-chrome" \
+	--password-store=basic \
+	--remote-debugging-address=127.0.0.1 \
+	--remote-debugging-port=9222 \
+	--no-first-run \
+	--no-default-browser-check \
+	--disable-background-timer-throttling \
+	--window-size=1440,900 \
+	about:blank
