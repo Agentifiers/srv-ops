@@ -45,11 +45,19 @@ type Provider struct {
 
 // NewProvider wires a provider. run executes ssh; pass ExecRunner outside tests.
 func NewProvider(cfg *Config, controllerID string, run Runner) *Provider {
+	store := NewStore(cfg.StateDir)
+	gate := func(ctx context.Context) (func(), error) {
+		slot, err := store.Slot(ctx, cfg.FanoutConcurrency)
+		if err != nil {
+			return nil, err
+		}
+		return slot.Unlock, nil
+	}
 	return &Provider{
 		cfg:          cfg,
 		controllerID: controllerID,
-		store:        NewStore(cfg.StateDir),
-		srv:          NewSrv(cfg.SrvHost, run),
+		store:        store,
+		srv:          NewSrv(cfg.SrvHost, run, gate),
 		run:          run,
 		pollWait:     defaultPollWait,
 		now:          time.Now,
@@ -380,17 +388,27 @@ func (p *Provider) nameFor(instance, id string) (string, error) {
 	}
 }
 
+// DeleteInstance deletes the VM and its record. Without a record there is
+// nothing to delete: CreateInstance writes the record before `srv new`, and
+// it is removed only once srv confirms the VM is gone. GARM retries deletes
+// of failed creates indefinitely; asking srv-front about each (a bare-name
+// fan-out) turns a burst of failed creates into a sustained list storm.
 func (p *Provider) DeleteInstance(ctx context.Context, instance string) error {
 	id := ResolveID(instance)
 	lock, err := p.store.Lock(ctx, id)
 	if err != nil {
 		return err
 	}
-	target, err := p.target(id)
+	rec, err := p.store.Get(id)
+	if errors.Is(err, errRecordNotFound) {
+		lock.UnlockAndRemove()
+		return nil
+	}
 	if err != nil {
 		lock.Unlock()
 		return err
 	}
+	target := Target(id, rec.Host)
 	if err := p.srv.Delete(ctx, target); err != nil && !errors.Is(err, errSrvNotFound) {
 		lock.Unlock()
 		return fmt.Errorf("deleting %s: %w", target, err)
@@ -604,7 +622,8 @@ const configJSONSchema = `{
     "srv_host": {"type": "string", "default": "srv", "description": "ssh destination of the srv control plane"},
     "default_image": {"type": "string", "default": "gha-runner", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", "description": "srv image used when the pool sets none"},
     "state_dir": {"type": "string", "default": "/var/lib/garm/provider-srv", "description": "absolute path for per-instance state records"},
-    "ready_timeout": {"type": "string", "default": "5m", "description": "Go duration bounding the srv-ready and guest-ssh waits"}
+    "ready_timeout": {"type": "string", "default": "5m", "description": "Go duration bounding the srv-ready and guest-ssh waits"},
+    "fanout_concurrency": {"type": "integer", "minimum": 1, "default": 4, "description": "most list and bare-name requests in flight across all provider processes"}
   }
 }`
 

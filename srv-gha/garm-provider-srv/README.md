@@ -35,6 +35,7 @@ srv_host = "srv"                          # ssh destination: an srv backend or s
 default_image = "gha-runner"              # srv image when the pool sets none (GHA_RUNNER_IMAGE)
 state_dir = "/var/lib/garm/provider-srv"  # per-instance records, created 0700
 ready_timeout = "5m"                      # bound for srv-ready and for guest SSH
+fanout_concurrency = 4                    # list/bare-name requests in flight across all provider processes
 ```
 
 All keys are optional (the values above are the defaults); unknown keys are
@@ -57,6 +58,17 @@ An unreachable backend makes `ListInstances` fail instead of returning a
 shorter list, and a bare name is "not found" only when srv-front reports
 `resolves to 0 hosts` after every backend answered; neither case lets GARM
 treat a live runner as gone.
+
+srv-front answers `list` and every bare-name request by running a full `list`
+on each backend, and GARM runs one provider process per runner it checks or
+deletes. At most `fanout_concurrency` such requests are in flight across all
+processes (flock slots `fanout-<i>.lock` in `state_dir`); `host/name` requests
+skip the queue. Unbounded, GARM's retries can stack hundreds of lists on one
+slow backend until every request times out, which also blocks anything else
+behind srv-front (such as orb dispatch). `DeleteInstance` of a runner with no
+state record (a failed create already cleaned up) succeeds without asking
+srv: every VM the provider creates keeps its record until srv confirms it is
+gone.
 
 ## Pools
 

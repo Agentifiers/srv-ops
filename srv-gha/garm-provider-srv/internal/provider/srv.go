@@ -87,19 +87,50 @@ func Target(name, host string) string {
 	return host + "/" + name
 }
 
+// Gate admits one fan-out request: it blocks until the caller may send it and
+// returns the release, or fails once ctx is done.
+type Gate func(ctx context.Context) (release func(), err error)
+
 // Srv talks to the srv control plane over ssh.
 type Srv struct {
 	host string
 	run  Runner
+	gate Gate
 }
 
-func NewSrv(host string, run Runner) *Srv {
-	return &Srv{host: host, run: run}
+// NewSrv returns a client for host. A non-nil gate is held around every
+// request srv-front answers by asking all hosts (list and bare-name targets).
+func NewSrv(host string, run Runner, gate Gate) *Srv {
+	return &Srv{host: host, run: run, gate: gate}
 }
 
 func (s *Srv) cmd(ctx context.Context, args ...string) ([]byte, error) {
 	sshArgs := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s.host, "--"}, args...)
 	return s.run(ctx, nil, "ssh", sshArgs...)
+}
+
+// fanoutCmd runs a request srv-front answers by running a full `list` on
+// every backend. GARM runs many provider processes at once (one per runner it
+// checks or deletes); ungated, their fan-outs pile onto the slowest backend
+// until every request times out and GARM retries them all.
+func (s *Srv) fanoutCmd(ctx context.Context, args ...string) ([]byte, error) {
+	if s.gate != nil {
+		release, err := s.gate(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	return s.cmd(ctx, args...)
+}
+
+// targetCmd runs a request addressed to target: host/name goes straight to
+// that host, a bare name is a fan-out.
+func (s *Srv) targetCmd(ctx context.Context, target string, args ...string) ([]byte, error) {
+	if strings.Contains(target, "/") {
+		return s.cmd(ctx, args...)
+	}
+	return s.fanoutCmd(ctx, args...)
 }
 
 // notFound maps a definite absence to errSrvNotFound: a backend's "instance
@@ -117,7 +148,7 @@ func notFound(err error) error {
 // Inspect returns errSrvNotFound if srv does not know the instance. target
 // is a name or host/name (see Target).
 func (s *Srv) Inspect(ctx context.Context, target string) (SrvInstance, error) {
-	out, err := s.cmd(ctx, "--json", "inspect", target)
+	out, err := s.targetCmd(ctx, target, "--json", "inspect", target)
 	if err != nil {
 		return SrvInstance{}, notFound(err)
 	}
@@ -135,7 +166,7 @@ func (s *Srv) Inspect(ctx context.Context, target string) (SrvInstance, error) {
 // "data":{"instances":[...]},"error"}]}); with srv-front every host must
 // answer, because a missing host's runners would otherwise look deleted.
 func (s *Srv) List(ctx context.Context) ([]SrvInstance, error) {
-	out, err := s.cmd(ctx, "--json", "list")
+	out, err := s.fanoutCmd(ctx, "--json", "list")
 	if err != nil {
 		return nil, err
 	}
@@ -195,17 +226,17 @@ func (s *Srv) New(ctx context.Context, name, image string, flavor Flavor) error 
 
 // Delete returns errSrvNotFound if the instance does not exist.
 func (s *Srv) Delete(ctx context.Context, target string) error {
-	_, err := s.cmd(ctx, "delete", target)
+	_, err := s.targetCmd(ctx, target, "delete", target)
 	return notFound(err)
 }
 
 func (s *Srv) Start(ctx context.Context, target string) error {
-	_, err := s.cmd(ctx, "start", target)
+	_, err := s.targetCmd(ctx, target, "start", target)
 	return notFound(err)
 }
 
 func (s *Srv) Stop(ctx context.Context, target string) error {
-	_, err := s.cmd(ctx, "stop", target)
+	_, err := s.targetCmd(ctx, target, "stop", target)
 	return notFound(err)
 }
 

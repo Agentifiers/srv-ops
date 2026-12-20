@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 )
@@ -205,7 +206,7 @@ func (f *fakeSrv) called(prefix ...string) bool {
 func TestSrvInspectAndNotFound(t *testing.T) {
 	f := newFakeSrv()
 	f.instances["gha-1"] = SrvInstance{Name: "gha-1", State: "ready", TailscaleIP: "100.64.0.1"}
-	s := NewSrv("srv", f.run)
+	s := NewSrv("srv", f.run, nil)
 	inst, err := s.Inspect(context.Background(), "gha-1")
 	if err != nil || inst.State != "ready" || inst.TailscaleIP != "100.64.0.1" {
 		t.Fatalf("Inspect = %+v, %v", inst, err)
@@ -219,9 +220,86 @@ func TestSrvInspectAndNotFound(t *testing.T) {
 	// Other failures are not mistaken for not-found.
 	other := NewSrv("srv", func(context.Context, []byte, string, ...string) ([]byte, error) {
 		return nil, cmdErr(nil, "ssh: connect to host srv port 22: Connection refused")
-	})
+	}, nil)
 	if _, err := other.Inspect(context.Background(), "gha-1"); err == nil || errors.Is(err, errSrvNotFound) {
 		t.Fatalf("Inspect on ssh failure = %v", err)
+	}
+}
+
+// Fan-out requests (list, bare names) from any number of concurrent callers
+// never exceed the slot count at srv-front, and host/name requests are not
+// held up behind them.
+func TestSrvFanoutBounded(t *testing.T) {
+	f := newFakeSrv()
+	f.front = true
+	f.instances["gha-1"] = SrvInstance{Name: "gha-1", State: "ready"}
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	run := func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+		mu.Lock()
+		inFlight++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return f.run(ctx, stdin, name, args...)
+	}
+	store := NewStore(t.TempDir())
+	const slots = 2
+	gate := func(ctx context.Context) (func(), error) {
+		l, err := store.Slot(ctx, slots)
+		if err != nil {
+			return nil, err
+		}
+		return l.Unlock, nil
+	}
+	s := NewSrv("srv", run, gate)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := range 12 {
+		wg.Go(func() {
+			var err error
+			if i%2 == 0 {
+				_, err = s.List(context.Background())
+			} else {
+				_, err = s.Inspect(context.Background(), "gha-1")
+			}
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if peak > slots {
+		t.Fatalf("%d fan-out requests in flight, want at most %d", peak, slots)
+	}
+
+	// All slots taken: a bare name waits (and gives up with its context),
+	// host/name goes through.
+	for i := range slots {
+		l, ok, err := store.TryLock(fmt.Sprintf("fanout-%d", i))
+		if err != nil || !ok {
+			t.Fatalf("taking slot %d: ok=%v err=%v", i, ok, err)
+		}
+		defer l.Unlock()
+	}
+	if _, err := s.Inspect(context.Background(), Target("gha-1", "a")); err != nil {
+		t.Fatalf("Inspect a/gha-1 with slots full = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := s.Delete(ctx, "gha-1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Delete bare name with slots full = %v, want deadline exceeded", err)
+	}
+	if f.called("delete") {
+		t.Fatal("bare-name delete reached srv-front while every slot was held")
 	}
 }
 
@@ -230,7 +308,7 @@ func TestSrvBehindFrontend(t *testing.T) {
 	f := newFakeSrv()
 	f.front = true
 	f.instances["gha-1"] = SrvInstance{Name: "gha-1", State: "ready", TailscaleIP: "100.64.0.1"}
-	s := NewSrv("srv", f.run)
+	s := NewSrv("srv", f.run, nil)
 
 	insts, err := s.List(ctx)
 	if err != nil || len(insts) != 1 || insts[0].Name != "gha-1" || insts[0].Host != "a" {

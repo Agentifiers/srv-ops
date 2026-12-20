@@ -112,6 +112,25 @@ func (s *Store) TryLock(id string) (l *Lock, ok bool, err error) {
 	}
 }
 
+// Slot takes one of n fan-out slots (fanout-<i>.lock), waiting until one is
+// free or ctx is done. Slots are flocks shared by every provider process, so
+// a process GARM kills frees its slot with it.
+func (s *Store) Slot(ctx context.Context, n int) (*Lock, error) {
+	for {
+		for i := range n {
+			l, ok, err := s.TryLock(fmt.Sprintf("fanout-%d", i))
+			if err != nil || ok {
+				return l, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for an srv fan-out slot: %w", ctx.Err())
+		case <-time.After(lockPollInterval):
+		}
+	}
+}
+
 // Unlock releases the lock and keeps the lock file.
 func (l *Lock) Unlock() {
 	l.f.Close()

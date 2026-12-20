@@ -15,10 +15,11 @@ import (
 func testProvider(t *testing.T, f *fakeSrv) *Provider {
 	t.Helper()
 	cfg := &Config{
-		SrvHost:      "srv",
-		DefaultImage: "gha-runner",
-		StateDir:     t.TempDir(),
-		ReadyTimeout: Duration{2 * time.Second},
+		SrvHost:           "srv",
+		DefaultImage:      "gha-runner",
+		StateDir:          t.TempDir(),
+		ReadyTimeout:      Duration{2 * time.Second},
+		FanoutConcurrency: 4,
 	}
 	p := NewProvider(cfg, "ctrl", f.run)
 	p.pollWait = 10 * time.Millisecond
@@ -156,6 +157,22 @@ func TestDeleteInstance(t *testing.T) {
 	// Missing everywhere: no-op.
 	if err := p.DeleteInstance(context.Background(), id); err != nil {
 		t.Fatalf("delete missing = %v", err)
+	}
+}
+
+// A runner whose create failed and was cleaned up has no record; deleting it
+// succeeds without asking srv-front, even while a backend is unreachable and
+// a bare name could not be resolved.
+func TestDeleteInstanceWithoutRecordSkipsSrv(t *testing.T) {
+	f := newFakeSrv()
+	f.front = true
+	f.hostDown = true
+	p := testProvider(t, f)
+	if err := p.DeleteInstance(context.Background(), "garm-Gone"); err != nil {
+		t.Fatalf("DeleteInstance = %v", err)
+	}
+	if f.called("delete") {
+		t.Fatal("DeleteInstance without a record called srv delete")
 	}
 }
 
