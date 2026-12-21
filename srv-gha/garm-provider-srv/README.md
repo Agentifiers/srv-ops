@@ -40,9 +40,10 @@ fanout_concurrency = 4                    # list/bare-name requests in flight ac
 
 All keys are optional (the values above are the defaults); unknown keys are
 rejected. The provider runs as GARM's user, which therefore needs
-non-interactive SSH to `srv_host` and Tailscale SSH to `root@gha-*` guests,
-plus a writable `~/.ssh/known_hosts`. GARM passes only `GARM_*` variables, so
-the binary sets `PATH` itself when it is empty.
+non-interactive SSH to `srv_host` (its host key in `~/.ssh/known_hosts`) and
+Tailscale SSH to `root@gha-*` guests, whose host keys are not stored. GARM
+passes only `GARM_*` variables, so the binary sets `PATH` itself when it is
+empty.
 
 ### Behind srv-front
 

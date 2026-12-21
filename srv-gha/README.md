@@ -76,7 +76,7 @@ left in place.
 | Binary | `/usr/local/bin/garm` (darwin/arm64, built from tag v0.2.1) |
 | Provider | `/usr/local/lib/garm/garm-provider-srv` |
 | Config | `/usr/local/etc/garm/config.toml`, `/usr/local/etc/garm/provider-srv.toml` (0640 `root:_garm`) |
-| State | `/usr/local/var/garm` (0700 `_garm`, also its home): `garm.db`, `blob-garm.db`, `provider-srv/`, `.ssh/known_hosts` (pins srv-front's host key; guest keys are added with accept-new) |
+| State | `/usr/local/var/garm` (0700 `_garm`, also its home): `garm.db`, `blob-garm.db`, `provider-srv/`, `.ssh/known_hosts` (pins srv-front's host key; guest keys are not stored) |
 | Log | `/usr/local/var/log/garm.log` |
 | launchd | LaunchDaemon `system/garm` (label `garm`, plist `launchd/garm.plist`) |
 | Role account | `_garm`, UID/GID 451 (`_srvfront` is 450) |

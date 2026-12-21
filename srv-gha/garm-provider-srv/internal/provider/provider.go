@@ -306,10 +306,15 @@ func (p *Provider) waitReady(ctx context.Context, target string) (SrvInstance, e
 	}
 }
 
+// guestSSHArgs keeps guest host keys out of known_hosts: every runner is a
+// fresh VM under a fresh name, so a stored key is never checked again, and
+// Tailscale already authenticates the peer. Storing them grew GARM's
+// known_hosts by one line per runner, forever.
 func guestSSHArgs(id string, command string) []string {
 	return []string{
 		"-o", "BatchMode=yes",
 		"-o", "StrictHostKeyChecking=accept-new",
+		"-o", "UserKnownHostsFile=/dev/null",
 		"-o", "ConnectTimeout=5",
 		"root@" + id,
 		command,
