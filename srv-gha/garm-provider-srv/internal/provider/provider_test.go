@@ -4,13 +4,35 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	garmErrors "github.com/cloudbase/garm-provider-common/errors"
 	commonParams "github.com/cloudbase/garm-provider-common/params"
+
+	"github.com/Agentifiers/srv-ops/pkg/srv"
+	"github.com/Agentifiers/srv-ops/pkg/srv/srvtest"
 )
+
+// fakeSrv is a fake srv whose guests accept only the runner installer.
+type fakeSrv struct {
+	*srvtest.Fake
+	installs map[string][]byte
+}
+
+func newFakeSrv() *fakeSrv {
+	f := &fakeSrv{Fake: srvtest.New(), installs: map[string][]byte{}}
+	f.Guest = func(_ context.Context, name string, stdin []byte, command string) ([]byte, error) {
+		if !strings.Contains(command, "systemd-run --unit=garm-runner-install --collect bash /run/garm/runner-install.sh") {
+			return nil, fmt.Errorf("unexpected guest command %q", command)
+		}
+		f.installs[name] = stdin
+		return nil, nil
+	}
+	return f
+}
 
 func testProvider(t *testing.T, f *fakeSrv) *Provider {
 	t.Helper()
@@ -21,7 +43,7 @@ func testProvider(t *testing.T, f *fakeSrv) *Provider {
 		ReadyTimeout:      Duration{2 * time.Second},
 		FanoutConcurrency: 4,
 	}
-	p := NewProvider(cfg, "ctrl", f.run)
+	p := NewProvider(cfg, "ctrl", f.Run)
 	p.pollWait = 10 * time.Millisecond
 	return p
 }
@@ -61,8 +83,8 @@ func TestCreateInstance(t *testing.T) {
 	if len(inst.Addresses) != 1 || inst.Addresses[0].Address != "100.64.0.9" {
 		t.Fatalf("addresses = %+v", inst.Addresses)
 	}
-	if !f.called("new", id, "--image", "gha-runner", "--cpus", "8", "--ram", "16G", "--rootfs-size", "60G") {
-		t.Fatalf("srv new not called as expected: %v", f.calls)
+	if !f.Called("new", id, "--image", "gha-runner", "--cpus", "8", "--ram", "16G", "--rootfs-size", "60G") {
+		t.Fatalf("srv new not called as expected: %v", f.Calls)
 	}
 	script := string(f.installs[id])
 	if !strings.Contains(script, "actions-runner-linux-x64-2.338.1.tar.gz") || !strings.Contains(script, "secret-token") {
@@ -73,7 +95,7 @@ func TestCreateInstance(t *testing.T) {
 		t.Fatalf("record = %+v, %v", rec, err)
 	}
 	// The secret must not reach the command line.
-	for _, c := range f.calls {
+	for _, c := range f.Calls {
 		if strings.Contains(strings.Join(c, " "), "secret-token") {
 			t.Fatalf("token leaked into argv: %v", c)
 		}
@@ -101,17 +123,17 @@ func TestCreateInstanceRejectsBadInputBeforeSrv(t *testing.T) {
 			t.Errorf("%s: CreateInstance accepted bad input", name)
 		}
 	}
-	if len(f.calls) != 0 {
-		t.Fatalf("srv was called: %v", f.calls)
+	if len(f.Calls) != 0 {
+		t.Fatalf("srv was called: %v", f.Calls)
 	}
 }
 
 func TestCreateInstanceFailureCleansUp(t *testing.T) {
 	for name, setup := range map[string]func(*fakeSrv){
-		"new fails":    func(f *fakeSrv) { f.failNew = true },
-		"never ready":  func(f *fakeSrv) { f.newState = srvStateProvisioning },
-		"vm failed":    func(f *fakeSrv) { f.newState = srvStateFailed },
-		"guest no ssh": func(f *fakeSrv) { f.guestDown = true },
+		"new fails":    func(f *fakeSrv) { f.FailNew = true },
+		"never ready":  func(f *fakeSrv) { f.NewState = srv.StateProvisioning },
+		"vm failed":    func(f *fakeSrv) { f.NewState = srv.StateFailed },
+		"guest no ssh": func(f *fakeSrv) { f.GuestDown = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeSrv()
@@ -127,7 +149,7 @@ func TestCreateInstanceFailureCleansUp(t *testing.T) {
 				t.Fatalf("error instance = %+v", ce.Instance)
 			}
 			id := ProviderID("garm-fail")
-			if _, ok := f.instances[id]; ok {
+			if _, ok := f.Instances[id]; ok {
 				t.Fatal("VM not deleted")
 			}
 			if _, err := p.store.Get(id); !errors.Is(err, errRecordNotFound) {
@@ -148,7 +170,7 @@ func TestDeleteInstance(t *testing.T) {
 	if err := p.DeleteInstance(context.Background(), "garm-Del"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := f.instances[id]; ok {
+	if _, ok := f.Instances[id]; ok {
 		t.Fatal("VM not deleted")
 	}
 	if _, err := p.store.Get(id); !errors.Is(err, errRecordNotFound) {
@@ -165,13 +187,13 @@ func TestDeleteInstance(t *testing.T) {
 // a bare name could not be resolved.
 func TestDeleteInstanceWithoutRecordSkipsSrv(t *testing.T) {
 	f := newFakeSrv()
-	f.front = true
-	f.hostDown = true
+	f.Front = true
+	f.HostDown = true
 	p := testProvider(t, f)
 	if err := p.DeleteInstance(context.Background(), "garm-Gone"); err != nil {
 		t.Fatalf("DeleteInstance = %v", err)
 	}
-	if f.called("delete") {
+	if f.Called("delete") {
 		t.Fatal("DeleteInstance without a record called srv delete")
 	}
 }
@@ -213,13 +235,13 @@ func TestListInstancesFiltersAndPrunes(t *testing.T) {
 	l, _ := p.store.Lock(context.Background(), foreign.ProviderID)
 	p.store.Put(foreign)
 	l.Unlock()
-	f.instances[foreign.ProviderID] = SrvInstance{Name: foreign.ProviderID, State: srvStateReady}
+	f.Instances[foreign.ProviderID] = srv.Instance{Name: foreign.ProviderID, State: srv.StateReady}
 
 	// garm-b vanished from srv; garm-a is stopped.
-	delete(f.instances, ProviderID("garm-b"))
-	a := f.instances[ProviderID("garm-a")]
-	a.State = srvStateStopped
-	f.instances[a.Name] = a
+	delete(f.Instances, ProviderID("garm-b"))
+	a := f.Instances[ProviderID("garm-a")]
+	a.State = srv.StateStopped
+	f.Instances[a.Name] = a
 
 	// A record whose create is still in flight (lock held) is not pruned.
 	inflight := testRecord("garm-inflight", "pool1")
@@ -256,12 +278,12 @@ func TestRemoveAllInstances(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.instances["orb-keepme"] = SrvInstance{Name: "orb-keepme", State: srvStateReady}
+	f.Instances["orb-keepme"] = srv.Instance{Name: "orb-keepme", State: srv.StateReady}
 	if err := p.RemoveAllInstances(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.instances) != 1 {
-		t.Fatalf("instances left = %v", f.instances)
+	if len(f.Instances) != 1 {
+		t.Fatalf("instances left = %v", f.Instances)
 	}
 	if recs, _ := p.store.List(); len(recs) != 0 {
 		t.Fatalf("records left = %v", recs)
@@ -275,14 +297,14 @@ func TestStartStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := ProviderID("garm-ss")
-	if err := p.Stop(context.Background(), id, true); err != nil || f.instances[id].State != srvStateStopped {
-		t.Fatalf("Stop = %v, state %s", err, f.instances[id].State)
+	if err := p.Stop(context.Background(), id, true); err != nil || f.Instances[id].State != srv.StateStopped {
+		t.Fatalf("Stop = %v, state %s", err, f.Instances[id].State)
 	}
 	if err := p.Stop(context.Background(), id, true); err != nil {
 		t.Fatalf("Stop again = %v", err)
 	}
-	if err := p.Start(context.Background(), id); err != nil || f.instances[id].State != srvStateReady {
-		t.Fatalf("Start = %v, state %s", err, f.instances[id].State)
+	if err := p.Start(context.Background(), id); err != nil || f.Instances[id].State != srv.StateReady {
+		t.Fatalf("Start = %v, state %s", err, f.Instances[id].State)
 	}
 	if err := p.Start(context.Background(), "garm-nope"); !errors.Is(err, garmErrors.ErrNotFound) {
 		t.Fatalf("Start missing = %v", err)
@@ -292,7 +314,7 @@ func TestStartStop(t *testing.T) {
 func TestProviderBehindFrontend(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeSrv()
-	f.front = true
+	f.Front = true
 	p := testProvider(t, f)
 	if _, err := p.CreateInstance(ctx, bootstrap("garm-front")); err != nil {
 		t.Fatal(err)
@@ -302,13 +324,13 @@ func TestProviderBehindFrontend(t *testing.T) {
 	if err != nil || rec.Host != "a" {
 		t.Fatalf("record = %+v, %v; want host a", rec, err)
 	}
-	if !f.called("--json", "inspect", "a/"+id) {
-		t.Fatalf("readiness was not checked by host/name: %v", f.calls)
+	if !f.Called("--json", "inspect", "a/"+id) {
+		t.Fatalf("readiness was not checked by host/name: %v", f.Calls)
 	}
 
 	// Another backend goes down: this runner stays fully manageable through
 	// its recorded host, and listing refuses to guess.
-	f.hostDown = true
+	f.HostDown = true
 	if inst, err := p.GetInstance(ctx, id); err != nil || inst.Status != commonParams.InstanceRunning {
 		t.Fatalf("GetInstance with b down = %+v, %v", inst, err)
 	}
@@ -321,7 +343,7 @@ func TestProviderBehindFrontend(t *testing.T) {
 	if err := p.DeleteInstance(ctx, id); err != nil {
 		t.Fatalf("DeleteInstance with b down = %v", err)
 	}
-	if _, ok := f.instances[id]; ok {
+	if _, ok := f.Instances[id]; ok {
 		t.Fatal("VM not deleted")
 	}
 	if _, err := p.store.Get(id); !errors.Is(err, errRecordNotFound) {
@@ -342,12 +364,12 @@ func TestHostlessRecordBehindFrontend(t *testing.T) {
 	if rec, _ := p.store.Get(id); rec.Host != "" {
 		t.Fatalf("direct backend recorded host %q", rec.Host)
 	}
-	f.front = true
+	f.Front = true
 	if insts, err := p.ListInstances(ctx, "pool1"); err != nil || len(insts) != 1 || insts[0].ProviderID != id {
 		t.Fatalf("ListInstances = %+v, %v", insts, err)
 	}
-	if err := p.Stop(ctx, id, false); err != nil || f.instances[id].State != srvStateStopped {
-		t.Fatalf("Stop = %v, state %s", err, f.instances[id].State)
+	if err := p.Stop(ctx, id, false); err != nil || f.Instances[id].State != srv.StateStopped {
+		t.Fatalf("Stop = %v, state %s", err, f.Instances[id].State)
 	}
 	if err := p.DeleteInstance(ctx, id); err != nil {
 		t.Fatalf("DeleteInstance = %v", err)

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/cloudbase/garm-provider-common/cloudconfig"
@@ -16,6 +15,8 @@ import (
 	executionv011 "github.com/cloudbase/garm-provider-common/execution/v0.1.1"
 	commonParams "github.com/cloudbase/garm-provider-common/params"
 	commonUtil "github.com/cloudbase/garm-provider-common/util"
+
+	"github.com/Agentifiers/srv-ops/pkg/srv"
 )
 
 // Version is reported by GetVersion.
@@ -37,15 +38,17 @@ type Provider struct {
 	cfg          *Config
 	controllerID string
 	store        *Store
-	srv          *Srv
-	run          Runner
+	srv          *srv.Client
+	run          srv.Runner
 	pollWait     time.Duration
 	now          func() time.Time
 }
 
-// NewProvider wires a provider. run executes ssh; pass ExecRunner outside tests.
-func NewProvider(cfg *Config, controllerID string, run Runner) *Provider {
+// NewProvider wires a provider. run executes ssh; pass srv.ExecRunner outside tests.
+func NewProvider(cfg *Config, controllerID string, run srv.Runner) *Provider {
 	store := NewStore(cfg.StateDir)
+	// GARM runs many provider processes at once (one per runner it checks or
+	// deletes), so the fan-out limit is shared between processes.
 	gate := func(ctx context.Context) (func(), error) {
 		slot, err := store.Slot(ctx, cfg.FanoutConcurrency)
 		if err != nil {
@@ -57,7 +60,7 @@ func NewProvider(cfg *Config, controllerID string, run Runner) *Provider {
 		cfg:          cfg,
 		controllerID: controllerID,
 		store:        store,
-		srv:          NewSrv(cfg.SrvHost, run, gate),
+		srv:          srv.NewClient(cfg.SrvHost, run, gate),
 		run:          run,
 		pollWait:     defaultPollWait,
 		now:          time.Now,
@@ -153,7 +156,7 @@ func (p *Provider) CreateInstance(ctx context.Context, bp commonParams.Bootstrap
 		switch _, err := p.srv.Inspect(ctx, target); {
 		case err == nil:
 			return commonParams.ProviderInstance{}, fmt.Errorf("instance %s (%s): %w", bp.Name, id, garmErrors.ErrDuplicateEntity)
-		case !errors.Is(err, errSrvNotFound):
+		case !errors.Is(err, srv.ErrNotFound):
 			return commonParams.ProviderInstance{}, fmt.Errorf("checking for existing instance: %w", err)
 		}
 		// Stale record from an earlier failed attempt: overwrite it.
@@ -205,26 +208,26 @@ func (p *Provider) CreateInstance(ctx context.Context, bp commonParams.Bootstrap
 // provision runs srv new and bootstraps the runner. Any error means the VM
 // must be torn down. Behind srv-front the VM's host is recorded as soon as it
 // is listed, so later calls (and cleanup) address host/name.
-func (p *Provider) provision(ctx context.Context, rec *Record, image string, flavor Flavor, script []byte) (SrvInstance, error) {
+func (p *Provider) provision(ctx context.Context, rec *Record, image string, flavor Flavor, script []byte) (srv.Instance, error) {
 	id := rec.ProviderID
-	if err := p.srv.New(ctx, id, image, flavor); err != nil {
-		return SrvInstance{}, fmt.Errorf("srv new: %w", err)
+	if err := p.srv.New(ctx, id, image, flavor.SrvArgs()...); err != nil {
+		return srv.Instance{}, fmt.Errorf("srv new: %w", err)
 	}
 	if err := p.recordHost(ctx, rec); err != nil {
-		return SrvInstance{}, err
+		return srv.Instance{}, err
 	}
-	inst, err := p.waitReady(ctx, Target(id, rec.Host))
+	inst, err := p.waitReady(ctx, srv.Target(id, rec.Host))
 	if err != nil {
-		return SrvInstance{}, err
+		return srv.Instance{}, err
 	}
 	if err := p.recordHost(ctx, rec); err != nil {
-		return SrvInstance{}, err
+		return srv.Instance{}, err
 	}
 	if err := p.waitGuestSSH(ctx, id); err != nil {
-		return SrvInstance{}, err
+		return srv.Instance{}, err
 	}
 	if err := p.startInstall(ctx, id, script); err != nil {
-		return SrvInstance{}, err
+		return srv.Instance{}, err
 	}
 	return inst, nil
 }
@@ -250,7 +253,7 @@ func (p *Provider) target(id string) (string, error) {
 	rec, err := p.store.Get(id)
 	switch {
 	case err == nil:
-		return Target(id, rec.Host), nil
+		return srv.Target(id, rec.Host), nil
 	case errors.Is(err, errRecordNotFound):
 		return id, nil
 	default:
@@ -266,7 +269,7 @@ func (p *Provider) cleanupFailedCreate(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.srv.Delete(cctx, target); err != nil && !errors.Is(err, errSrvNotFound) {
+	if err := p.srv.Delete(cctx, target); err != nil && !errors.Is(err, srv.ErrNotFound) {
 		return fmt.Errorf("srv delete %s: %w", target, err)
 	}
 	return p.store.Delete(id)
@@ -281,43 +284,28 @@ func (p *Provider) sleep(ctx context.Context) error {
 	}
 }
 
-func (p *Provider) waitReady(ctx context.Context, target string) (SrvInstance, error) {
+func (p *Provider) waitReady(ctx context.Context, target string) (srv.Instance, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.ReadyTimeout.Duration)
 	defer cancel()
 	last := "unknown"
 	for {
 		inst, err := p.srv.Inspect(ctx, target)
 		switch {
-		case errors.Is(err, errSrvNotFound):
-			return SrvInstance{}, fmt.Errorf("instance %s disappeared while waiting for ready", target)
+		case errors.Is(err, srv.ErrNotFound):
+			return srv.Instance{}, fmt.Errorf("instance %s disappeared while waiting for ready", target)
 		case err != nil:
 			// Transient ssh/srv failures are retried until the deadline.
 			last = err.Error()
-		case inst.State == srvStateReady:
+		case inst.State == srv.StateReady:
 			return inst, nil
-		case inst.State == srvStateFailed || inst.State == srvStateDeleting || inst.State == srvStateDeleted:
-			return SrvInstance{}, fmt.Errorf("instance %s is %s: %s (see: ssh %s logs %s serial)", target, inst.State, inst.LastError, p.cfg.SrvHost, target)
+		case inst.State == srv.StateFailed || inst.State == srv.StateDeleting || inst.State == srv.StateDeleted:
+			return srv.Instance{}, fmt.Errorf("instance %s is %s: %s (see: ssh %s logs %s serial)", target, inst.State, inst.LastError, p.cfg.SrvHost, target)
 		default:
 			last = "state " + inst.State
 		}
 		if err := p.sleep(ctx); err != nil {
-			return SrvInstance{}, fmt.Errorf("timed out after %s waiting for %s to become ready (last: %s)", p.cfg.ReadyTimeout, target, last)
+			return srv.Instance{}, fmt.Errorf("timed out after %s waiting for %s to become ready (last: %s)", p.cfg.ReadyTimeout, target, last)
 		}
-	}
-}
-
-// guestSSHArgs keeps guest host keys out of known_hosts: every runner is a
-// fresh VM under a fresh name, so a stored key is never checked again, and
-// Tailscale already authenticates the peer. Storing them grew GARM's
-// known_hosts by one line per runner, forever.
-func guestSSHArgs(id string, command string) []string {
-	return []string{
-		"-o", "BatchMode=yes",
-		"-o", "StrictHostKeyChecking=accept-new",
-		"-o", "UserKnownHostsFile=/dev/null",
-		"-o", "ConnectTimeout=5",
-		"root@" + id,
-		command,
 	}
 }
 
@@ -326,7 +314,7 @@ func (p *Provider) waitGuestSSH(ctx context.Context, id string) error {
 	defer cancel()
 	var last error
 	for {
-		_, err := p.run(ctx, nil, "ssh", guestSSHArgs(id, "true")...)
+		_, err := p.run(ctx, nil, "ssh", srv.GuestSSHArgs(id, "true")...)
 		if err == nil {
 			return nil
 		}
@@ -348,18 +336,14 @@ systemctl reset-failed ` + installUnit + `.service 2>/dev/null || true
 systemd-run --unit=` + installUnit + ` --collect bash ` + installScript
 
 func (p *Provider) startInstall(ctx context.Context, id string, script []byte) error {
-	remote := "bash -c " + shellQuote(installCommand)
-	if _, err := p.run(ctx, script, "ssh", guestSSHArgs(id, remote)...); err != nil {
+	remote := "bash -c " + srv.ShellQuote(installCommand)
+	if _, err := p.run(ctx, script, "ssh", srv.GuestSSHArgs(id, remote)...); err != nil {
 		return fmt.Errorf("starting runner install on %s: %w", id, err)
 	}
 	return nil
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func toProviderInstance(name string, inst SrvInstance) commonParams.ProviderInstance {
+func toProviderInstance(name string, inst srv.Instance) commonParams.ProviderInstance {
 	ret := commonParams.ProviderInstance{
 		ProviderID: inst.Name,
 		Name:       name,
@@ -371,7 +355,7 @@ func toProviderInstance(name string, inst SrvInstance) commonParams.ProviderInst
 	if inst.TailscaleIP != "" {
 		ret.Addresses = []commonParams.Address{{Address: inst.TailscaleIP, Type: commonParams.PrivateAddress}}
 	}
-	if inst.State == srvStateFailed && inst.LastError != "" {
+	if inst.State == srv.StateFailed && inst.LastError != "" {
 		ret.ProviderFault = []byte(inst.LastError)
 	}
 	return ret
@@ -413,8 +397,8 @@ func (p *Provider) DeleteInstance(ctx context.Context, instance string) error {
 		lock.Unlock()
 		return err
 	}
-	target := Target(id, rec.Host)
-	if err := p.srv.Delete(ctx, target); err != nil && !errors.Is(err, errSrvNotFound) {
+	target := srv.Target(id, rec.Host)
+	if err := p.srv.Delete(ctx, target); err != nil && !errors.Is(err, srv.ErrNotFound) {
 		lock.Unlock()
 		return fmt.Errorf("deleting %s: %w", target, err)
 	}
@@ -433,7 +417,7 @@ func (p *Provider) GetInstance(ctx context.Context, instance string) (commonPara
 		return commonParams.ProviderInstance{}, err
 	}
 	inst, err := p.srv.Inspect(ctx, target)
-	if errors.Is(err, errSrvNotFound) || (err == nil && inst.State == srvStateDeleted) {
+	if errors.Is(err, srv.ErrNotFound) || (err == nil && inst.State == srv.StateDeleted) {
 		return commonParams.ProviderInstance{}, fmt.Errorf("instance %s (%s): %w", instance, id, garmErrors.ErrNotFound)
 	}
 	if err != nil {
@@ -473,12 +457,12 @@ func (p *Provider) list(ctx context.Context, keep func(Record) bool) ([]commonPa
 	if err != nil {
 		return nil, err
 	}
-	byName := make(map[string]SrvInstance, len(insts))
+	byName := make(map[string]srv.Instance, len(insts))
 	for _, inst := range insts {
 		byName[inst.Name] = inst
 	}
 	for _, r := range mine {
-		if inst, ok := byName[r.ProviderID]; ok && inst.State != srvStateDeleted {
+		if inst, ok := byName[r.ProviderID]; ok && inst.State != srv.StateDeleted {
 			ret = append(ret, toProviderInstance(r.Name, inst))
 			continue
 		}
@@ -501,11 +485,11 @@ func (p *Provider) pruneIfGone(ctx context.Context, id string) error {
 		return err
 	}
 	inst, err := p.srv.Inspect(ctx, target)
-	if err == nil && inst.State != srvStateDeleted {
+	if err == nil && inst.State != srv.StateDeleted {
 		lock.Unlock()
 		return nil
 	}
-	if err != nil && !errors.Is(err, errSrvNotFound) {
+	if err != nil && !errors.Is(err, srv.ErrNotFound) {
 		lock.Unlock()
 		return err
 	}
@@ -535,15 +519,15 @@ func (p *Provider) RemoveAllInstances(ctx context.Context) error {
 }
 
 // inspectExisting returns the srv target of instance and its current state.
-func (p *Provider) inspectExisting(ctx context.Context, instance string) (string, SrvInstance, error) {
+func (p *Provider) inspectExisting(ctx context.Context, instance string) (string, srv.Instance, error) {
 	id := ResolveID(instance)
 	target, err := p.target(id)
 	if err != nil {
-		return "", SrvInstance{}, err
+		return "", srv.Instance{}, err
 	}
 	inst, err := p.srv.Inspect(ctx, target)
-	if errors.Is(err, errSrvNotFound) || (err == nil && inst.State == srvStateDeleted) {
-		return target, SrvInstance{}, fmt.Errorf("instance %s (%s): %w", instance, target, garmErrors.ErrNotFound)
+	if errors.Is(err, srv.ErrNotFound) || (err == nil && inst.State == srv.StateDeleted) {
+		return target, srv.Instance{}, fmt.Errorf("instance %s (%s): %w", instance, target, garmErrors.ErrNotFound)
 	}
 	return target, inst, err
 }
@@ -556,7 +540,7 @@ func (p *Provider) Stop(ctx context.Context, instance string, _ bool) error {
 		return err
 	}
 	switch inst.State {
-	case srvStateStopped, srvStateStopping:
+	case srv.StateStopped, srv.StateStopping:
 		return nil
 	}
 	return p.srv.Stop(ctx, target)
@@ -570,9 +554,9 @@ func (p *Provider) Start(ctx context.Context, instance string) error {
 		return err
 	}
 	switch inst.State {
-	case srvStateStopped, srvStateAwaitingTailnet:
+	case srv.StateStopped, srv.StateAwaitingTailnet:
 		return p.srv.Start(ctx, target)
-	case srvStateReady, srvStateProvisioning:
+	case srv.StateReady, srv.StateProvisioning:
 		return nil
 	default:
 		return fmt.Errorf("cannot start %s from state %s", target, inst.State)

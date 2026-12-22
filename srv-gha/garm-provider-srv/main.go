@@ -14,6 +14,7 @@ import (
 	"github.com/cloudbase/garm-provider-common/execution"
 	execCommon "github.com/cloudbase/garm-provider-common/execution/common"
 
+	"github.com/Agentifiers/srv-ops/pkg/srv"
 	"github.com/Agentifiers/srv-ops/srv-gha/garm-provider-srv/internal/provider"
 )
 
@@ -43,7 +44,7 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "garm-provider-srv: %v\n", err)
 		return 1
 	}
-	prov := provider.NewProvider(cfg, env.ControllerID, provider.ExecRunner)
+	prov := provider.NewProvider(cfg, env.ControllerID, srv.ExecRunner)
 
 	result, err := env.Run(ctx, prov)
 	if err != nil {

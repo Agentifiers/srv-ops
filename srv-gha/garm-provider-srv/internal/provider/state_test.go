@@ -3,12 +3,15 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Agentifiers/srv-ops/pkg/srv"
 )
 
 func testRecord(name, pool string) Record {
@@ -172,5 +175,81 @@ func TestStoreConcurrentUpdates(t *testing.T) {
 		if filepath.Ext(e.Name()) != ".json" && filepath.Ext(e.Name()) != ".lock" {
 			t.Errorf("leftover file %s", e.Name())
 		}
+	}
+}
+
+// Fan-out requests gated by the store's slots, which provider processes share,
+// never exceed the slot count, and host/name requests need no slot.
+func TestSlotBoundsFanout(t *testing.T) {
+	f := newFakeSrv()
+	f.Front = true
+	f.Instances["gha-1"] = srv.Instance{Name: "gha-1", State: "ready"}
+	var mu sync.Mutex
+	inFlight, peak := 0, 0
+	run := func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+		mu.Lock()
+		inFlight++
+		peak = max(peak, inFlight)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return f.Run(ctx, stdin, name, args...)
+	}
+	store := NewStore(t.TempDir())
+	const slots = 2
+	gate := func(ctx context.Context) (func(), error) {
+		l, err := store.Slot(ctx, slots)
+		if err != nil {
+			return nil, err
+		}
+		return l.Unlock, nil
+	}
+	s := srv.NewClient("srv", run, gate)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	for i := range 12 {
+		wg.Go(func() {
+			var err error
+			if i%2 == 0 {
+				_, err = s.List(context.Background())
+			} else {
+				_, err = s.Inspect(context.Background(), "gha-1")
+			}
+			errs <- err
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if peak > slots {
+		t.Fatalf("%d fan-out requests in flight, want at most %d", peak, slots)
+	}
+
+	// All slots taken: a bare name waits (and gives up with its context),
+	// host/name goes through.
+	for i := range slots {
+		l, ok, err := store.TryLock(fmt.Sprintf("fanout-%d", i))
+		if err != nil || !ok {
+			t.Fatalf("taking slot %d: ok=%v err=%v", i, ok, err)
+		}
+		defer l.Unlock()
+	}
+	if _, err := s.Inspect(context.Background(), srv.Target("gha-1", "a")); err != nil {
+		t.Fatalf("Inspect a/gha-1 with slots full = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := s.Delete(ctx, "gha-1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Delete bare name with slots full = %v, want deadline exceeded", err)
+	}
+	if f.Called("delete") {
+		t.Fatal("bare-name delete reached srv-front while every slot was held")
 	}
 }

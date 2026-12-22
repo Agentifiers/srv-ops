@@ -1,4 +1,7 @@
-package provider
+// Package srv is a client for the srv control plane (a single srv backend or
+// the srv-front multi-host frontend) over ssh, and for its guests over
+// Tailscale SSH.
+package srv
 
 import (
 	"bytes"
@@ -8,24 +11,22 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-
-	commonParams "github.com/cloudbase/garm-provider-common/params"
 )
 
 // srv instance states (vendor/srv internal/model).
 const (
-	srvStateProvisioning    = "provisioning"
-	srvStateReady           = "ready"
-	srvStateStopping        = "stopping"
-	srvStateStopped         = "stopped"
-	srvStateFailed          = "failed"
-	srvStateAwaitingTailnet = "awaiting-tailnet"
-	srvStateDeleting        = "deleting"
-	srvStateDeleted         = "deleted"
+	StateProvisioning    = "provisioning"
+	StateReady           = "ready"
+	StateStopping        = "stopping"
+	StateStopped         = "stopped"
+	StateFailed          = "failed"
+	StateAwaitingTailnet = "awaiting-tailnet"
+	StateDeleting        = "deleting"
+	StateDeleted         = "deleted"
 )
 
-// errSrvNotFound reports that srv has no such instance.
-var errSrvNotFound = errors.New("srv instance does not exist")
+// ErrNotFound reports that srv has no such instance.
+var ErrNotFound = errors.New("srv instance does not exist")
 
 // CommandError is a failed external command with its stderr.
 type CommandError struct {
@@ -63,11 +64,11 @@ func ExecRunner(ctx context.Context, stdin []byte, name string, args ...string) 
 	return stdout.Bytes(), nil
 }
 
-// SrvInstance is the subset of srv's instance JSON this provider uses. It
-// matches both `--json inspect` (.instance) and `--json list` (.instances[]).
+// Instance is the subset of srv's instance JSON its clients use. It matches
+// both `--json inspect` (.instance) and `--json list` (.instances[]).
 // Host is the srv-front host that reported the instance; it is empty when
-// srv_host is a single backend.
-type SrvInstance struct {
+// the client talks to a single backend.
+type Instance struct {
 	Name          string `json:"name"`
 	Image         string `json:"image"`
 	State         string `json:"state"`
@@ -91,92 +92,105 @@ func Target(name, host string) string {
 // returns the release, or fails once ctx is done.
 type Gate func(ctx context.Context) (release func(), err error)
 
-// Srv talks to the srv control plane over ssh.
-type Srv struct {
+// Limit returns a gate that admits n requests at a time within this process.
+func Limit(n int) Gate {
+	slots := make(chan struct{}, n)
+	release := func() { <-slots }
+	return func(ctx context.Context) (func(), error) {
+		select {
+		case slots <- struct{}{}:
+			return release, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for an srv fan-out slot: %w", ctx.Err())
+		}
+	}
+}
+
+// Client talks to the srv control plane over ssh.
+type Client struct {
 	host string
 	run  Runner
 	gate Gate
 }
 
-// NewSrv returns a client for host. A non-nil gate is held around every
+// NewClient returns a client for host. A non-nil gate is held around every
 // request srv-front answers by asking all hosts (list and bare-name targets).
-func NewSrv(host string, run Runner, gate Gate) *Srv {
-	return &Srv{host: host, run: run, gate: gate}
+func NewClient(host string, run Runner, gate Gate) *Client {
+	return &Client{host: host, run: run, gate: gate}
 }
 
-func (s *Srv) cmd(ctx context.Context, args ...string) ([]byte, error) {
-	sshArgs := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", s.host, "--"}, args...)
-	return s.run(ctx, nil, "ssh", sshArgs...)
+func (c *Client) cmd(ctx context.Context, args ...string) ([]byte, error) {
+	sshArgs := append([]string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", c.host, "--"}, args...)
+	return c.run(ctx, nil, "ssh", sshArgs...)
 }
 
 // fanoutCmd runs a request srv-front answers by running a full `list` on
-// every backend. GARM runs many provider processes at once (one per runner it
-// checks or deletes); ungated, their fan-outs pile onto the slowest backend
-// until every request times out and GARM retries them all.
-func (s *Srv) fanoutCmd(ctx context.Context, args ...string) ([]byte, error) {
-	if s.gate != nil {
-		release, err := s.gate(ctx)
+// every backend. Ungated, many concurrent fan-outs pile onto the slowest
+// backend until every request times out and is retried.
+func (c *Client) fanoutCmd(ctx context.Context, args ...string) ([]byte, error) {
+	if c.gate != nil {
+		release, err := c.gate(ctx)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
 	}
-	return s.cmd(ctx, args...)
+	return c.cmd(ctx, args...)
 }
 
 // targetCmd runs a request addressed to target: host/name goes straight to
 // that host, a bare name is a fan-out.
-func (s *Srv) targetCmd(ctx context.Context, target string, args ...string) ([]byte, error) {
+func (c *Client) targetCmd(ctx context.Context, target string, args ...string) ([]byte, error) {
 	if strings.Contains(target, "/") {
-		return s.cmd(ctx, args...)
+		return c.cmd(ctx, args...)
 	}
-	return s.fanoutCmd(ctx, args...)
+	return c.fanoutCmd(ctx, args...)
 }
 
-// notFound maps a definite absence to errSrvNotFound: a backend's "instance
+// notFound maps a definite absence to ErrNotFound: a backend's "instance
 // ... does not exist" (also when relayed by srv-front for host/name), or
 // srv-front's "resolves to 0 hosts", which it reports only after every host
 // answered. An unreachable host is an error, never absence.
 func notFound(err error) error {
 	var ce *CommandError
 	if errors.As(err, &ce) && (strings.Contains(ce.Stderr, "does not exist") || strings.Contains(ce.Stderr, "resolves to 0 hosts")) {
-		return fmt.Errorf("%w: %s", errSrvNotFound, strings.TrimSpace(ce.Stderr))
+		return fmt.Errorf("%w: %s", ErrNotFound, strings.TrimSpace(ce.Stderr))
 	}
 	return err
 }
 
-// Inspect returns errSrvNotFound if srv does not know the instance. target
-// is a name or host/name (see Target).
-func (s *Srv) Inspect(ctx context.Context, target string) (SrvInstance, error) {
-	out, err := s.targetCmd(ctx, target, "--json", "inspect", target)
+// Inspect returns ErrNotFound if srv does not know the instance. target is a
+// name or host/name (see Target).
+func (c *Client) Inspect(ctx context.Context, target string) (Instance, error) {
+	out, err := c.targetCmd(ctx, target, "--json", "inspect", target)
 	if err != nil {
-		return SrvInstance{}, notFound(err)
+		return Instance{}, notFound(err)
 	}
 	var resp struct {
-		Instance SrvInstance `json:"instance"`
+		Instance Instance `json:"instance"`
 	}
 	if err := json.Unmarshal(out, &resp); err != nil {
-		return SrvInstance{}, fmt.Errorf("decoding srv inspect %s: %w", target, err)
+		return Instance{}, fmt.Errorf("decoding srv inspect %s: %w", target, err)
 	}
 	return resp.Instance, nil
 }
 
-// List returns all non-deleted instances visible to us. srv_host may be a
-// single backend ({"instances":[...]}) or srv-front ({"hosts":[{"host",
+// List returns all non-deleted instances visible to us. The client's host may
+// be a single backend ({"instances":[...]}) or srv-front ({"hosts":[{"host",
 // "data":{"instances":[...]},"error"}]}); with srv-front every host must
-// answer, because a missing host's runners would otherwise look deleted.
-func (s *Srv) List(ctx context.Context) ([]SrvInstance, error) {
-	out, err := s.fanoutCmd(ctx, "--json", "list")
+// answer, because a missing host's instances would otherwise look deleted.
+func (c *Client) List(ctx context.Context) ([]Instance, error) {
+	out, err := c.fanoutCmd(ctx, "--json", "list")
 	if err != nil {
 		return nil, err
 	}
 	var resp struct {
-		Instances *[]SrvInstance `json:"instances"`
+		Instances *[]Instance `json:"instances"`
 		Hosts     []struct {
 			Host  string `json:"host"`
 			Error string `json:"error"`
 			Data  struct {
-				Instances *[]SrvInstance `json:"instances"`
+				Instances *[]Instance `json:"instances"`
 			} `json:"data"`
 		} `json:"hosts"`
 	}
@@ -187,7 +201,7 @@ func (s *Srv) List(ctx context.Context) ([]SrvInstance, error) {
 	case resp.Instances != nil:
 		return *resp.Instances, nil
 	case len(resp.Hosts) > 0:
-		var all []SrvInstance
+		var all []Instance
 		for _, h := range resp.Hosts {
 			if h.Error != "" || h.Host == "" || h.Data.Instances == nil {
 				return nil, fmt.Errorf("srv list: incomplete inventory from host %q: %s", h.Host, h.Error)
@@ -203,10 +217,10 @@ func (s *Srv) List(ctx context.Context) ([]SrvInstance, error) {
 	}
 }
 
-// Locate returns the srv-front host holding name, or "" when srv_host is a
-// single backend or name is not listed (yet).
-func (s *Srv) Locate(ctx context.Context, name string) (string, error) {
-	insts, err := s.List(ctx)
+// Locate returns the srv-front host holding name, or "" when the client talks
+// to a single backend or name is not listed (yet).
+func (c *Client) Locate(ctx context.Context, name string) (string, error) {
+	insts, err := c.List(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -218,41 +232,26 @@ func (s *Srv) Locate(ctx context.Context, name string) (string, error) {
 	return "", nil
 }
 
-func (s *Srv) New(ctx context.Context, name, image string, flavor Flavor) error {
-	args := append([]string{"new", name, "--image", image}, flavor.SrvArgs()...)
-	_, err := s.cmd(ctx, args...)
+// New creates and boots an instance. size holds the sizing arguments of
+// `srv new` (--cpus, --ram, --rootfs-size).
+func (c *Client) New(ctx context.Context, name, image string, size ...string) error {
+	args := append([]string{"new", name, "--image", image}, size...)
+	_, err := c.cmd(ctx, args...)
 	return err
 }
 
-// Delete returns errSrvNotFound if the instance does not exist.
-func (s *Srv) Delete(ctx context.Context, target string) error {
-	_, err := s.targetCmd(ctx, target, "delete", target)
+// Delete returns ErrNotFound if the instance does not exist.
+func (c *Client) Delete(ctx context.Context, target string) error {
+	_, err := c.targetCmd(ctx, target, "delete", target)
 	return notFound(err)
 }
 
-func (s *Srv) Start(ctx context.Context, target string) error {
-	_, err := s.targetCmd(ctx, target, "start", target)
+func (c *Client) Start(ctx context.Context, target string) error {
+	_, err := c.targetCmd(ctx, target, "start", target)
 	return notFound(err)
 }
 
-func (s *Srv) Stop(ctx context.Context, target string) error {
-	_, err := s.targetCmd(ctx, target, "stop", target)
+func (c *Client) Stop(ctx context.Context, target string) error {
+	_, err := c.targetCmd(ctx, target, "stop", target)
 	return notFound(err)
-}
-
-// MapStatus converts an srv state to a GARM provider status. GARM v0.2.1
-// rejects (ValidateResult) anything but running, stopped, error and unknown
-// from a provider, so transitional states map to unknown.
-func MapStatus(state string) commonParams.InstanceStatus {
-	switch state {
-	case srvStateReady:
-		return commonParams.InstanceRunning
-	case srvStateStopped, srvStateStopping:
-		return commonParams.InstanceStopped
-	case srvStateFailed:
-		return commonParams.InstanceError
-	default:
-		// provisioning, awaiting-tailnet, deleting, or anything newer.
-		return commonParams.InstanceStatusUnknown
-	}
 }
