@@ -1,0 +1,6 @@
+# Skill folders deploy-executor-apps.sh packages into this app's skills/:
+# <GitHub repo> <commit> <directory holding the skill folders>
+# To update one, set its new commit and run srv-fleet/deploy-executor-apps.sh.
+
+# pstack: https://github.com/cursor/plugins/tree/main/pstack
+cursor/plugins 0e62c9820c8b4a4b755e5fd3d7942635298fdd4d pstack/skills
