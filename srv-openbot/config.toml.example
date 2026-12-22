@@ -1,0 +1,40 @@
+# srv-openbot configuration, installed as ~/.config/srv-openbot/config.toml.
+# Unknown keys are rejected. Commented values are the defaults. Restart the
+# daemon after a change (README "Operate").
+
+# ssh destination of srv-front, or of a single srv backend.
+srv_host = "@SRV_FRONT_HOST@"
+# srv image of every sandbox.
+image = "@SRV_OPENBOT_IMAGE@"
+
+# socket = "~/.local/state/srv-openbot/api.sock"   # absolute path, at most 85 bytes; no "~" when set here
+# state_dir = "~/.local/state/srv-openbot"         # absolute path; one JSON record per sandbox
+
+# Size of a VM, unless its agent sets its own.
+# cpus = 4
+# ram = "8G"
+# disk = "40G"
+
+# idle_timeout = "2h"     # stop a VM this long after its last use, if nothing holds a lease
+# retention = "168h"      # delete a VM this long after OpenBot removed its thread
+# max_running = 60        # most VMs running at once, spares included
+# warm_pool = 0           # booted spare VMs in total, spread over the sizes the agents use
+# ready_timeout = "5m"    # bound for `srv new`, and for srv-ready plus guest SSH
+
+# Agents without a section below. "local" leaves them on the host.
+# default_mode = "local"
+
+# One section per agent, by its OpenBot agent id. mode:
+#   local    tools run on the host
+#   agent    one VM for all of the agent's threads
+#   thread   one VM per thread, the main thread included
+#   hybrid   the main thread uses the agent's VM, every other thread its own
+#
+# [agents."agent-00000000-0000-0000-0000-000000000000"]
+# mode = "hybrid"
+# repo = "https://github.com/example-org/example.git"   # cloned into /workspace
+# base_ref = "main"                                     # checked out before openbot/<id> is created
+# cpus = 8
+# ram = "16G"
+# disk = "80G"
+# setup_script = "/Users/you/.config/srv-openbot/setup-example.sh"   # on this Mac; runs once in each new VM

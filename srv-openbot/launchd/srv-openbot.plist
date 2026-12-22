@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- srv-openbot as a LaunchAgent of the user who runs OpenBot; rendered and installed by srv-openbot/install-macos.sh. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>srv-openbot</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@HOME@/.local/bin/srv-openbot</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>@HOME@</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ExitTimeOut</key>
+	<integer>30</integer>
+	<key>StandardOutPath</key>
+	<string>@HOME@/Library/Logs/srv-openbot.log</string>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/Library/Logs/srv-openbot.log</string>
+</dict>
+</plist>
