@@ -20,7 +20,7 @@ client ─https─> tokens.workinprogress.dev       (Cloudflare Tunnel, fallback
 | Tailnet port | `tailscale --socket=/var/run/tailscaled.socket serve --bg --tcp 8318 tcp://127.0.0.1:8318`. The Mac is on the tailnet through Homebrew's `tailscaled`; without `--socket` the CLI talks to a leftover GUI network extension and reports "Logged out". |
 | Cloudflare fallback | LaunchDaemon `system/com.winston.cloudflared-tokens`, `~/.cloudflared/config.yml` |
 | Management API | Loopback only (`allow-remote: false`). Bearer key in `~/.config/cli-proxy-api/management-key`; the config holds its bcrypt hash. |
-| Client keys | `access.api-keys` in the config. omp hosts read theirs from `~/.config/cliproxyapi/token-proxy-key`; OpenMausBot has its own in `~/.config/cliproxyapi/omb-key` (`../../srv-omb/README.md`, "Models"). |
+| Client keys | `access.api-keys` in the config. omp hosts read theirs from `~/.config/cliproxyapi/token-proxy-key`. |
 | API-key upstreams | `api-keys.openai-compatibility` in the config. `morph`: `https://api.morphllm.com/v1` with the Morph key (unlimited plan), serving Morph's `morph-kimik31` as `kimi-k3.1-pro` (Kimi K3.1 Pro, 1M context, images, tools). |
 
 The config's comments explain each setting: SSE keep-alives every 15 s, retry

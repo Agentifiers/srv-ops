@@ -6,10 +6,7 @@ microVMs over Tailscale) on omarchy Linux hosts as:
 - a pool of **[Amp](https://ampcode.com) self-hosted orbs** (general-purpose
   and mobile-development),
 - **ephemeral GitHub Actions runners** (one microVM per job, via GARM), with a
-  shared Bazel remote cache, and
-- **desktops for self-hosted [OpenMausBot](https://www.openmausbot.com) agents**
-  (long-lived microVMs that hold each bot's desktop container), with Kody and
-  Executor as their MCP servers.
+  shared Bazel remote cache.
 
 The workloads share srv but use separate images or VM name prefixes, so none
 can disturb the others.
@@ -20,8 +17,7 @@ can disturb the others.
 | `srv-orbs/mobile/` | `amp-orb-mobile` and its provider: a `-mobile` guest kernel (binder, ashmem, dma-buf heaps, extra netfilter, PSI) and an image with Android (SDK, redroid, expo-device-hub, agent-device) and iOS (Swift 6.4, xtool, Darwin SDK from your Xcode .xip, pymobiledevice3, `expo-ios`) tooling. Expo/React Native iOS apps build in the orb on Linux. See `srv-orbs/mobile/README.md`. |
 | `srv-mobile-host/` | A USB-attached iPhone shared by mobile orbs: `pmd3-tunneld` and `iphone-broker` (exclusive leases over the tailnet, development signing, install, launch, screenshots, HID input, logs, port forwards). See `srv-mobile-host/README.md`. |
 | `srv-gha/` | Ephemeral GitHub Actions runners: GARM config and launchd install for winstons-mac-mini, the `garm-provider-srv` adapter, the `gha-runner` image builder, and the bazel-remote unit. See `srv-gha/README.md`. |
-| `srv-omb/` | OpenMausBot on winstons-mac-mini with its models on CLIProxyAPI, Kody and Executor as MCP servers, and the srv VMs that host the bots' desktops. See `srv-omb/README.md`. |
-| `srv-fleet/` | Personal Agent Fleet (`t3-personal` zero-secret/zero-Tailscale Firecracker image, `srv-vsock-bridge` on `omarchy-1..3`, standalone Kody + Executor + 1Password Connect, OpenMausBot decommission script, and shared-fleet capacity checks). See `srv-fleet/README.md`. |
+| `srv-fleet/` | Personal Agent Fleet (`t3-personal` zero-secret/zero-Tailscale Firecracker image, `srv-vsock-bridge` on `omarchy-1..3`, the Personal Ops stack of 1Password Connect + Kody + Executor on winstons-mac-mini, and shared-fleet capacity checks). See `srv-fleet/README.md`. |
 | `host/` | srv's `images.json`, an `srv.env` template, local srv patches, host sysctl settings, the public relay (`host/relay`) and the CLIProxyAPI model proxy on winstons-mac-mini, including clearing rate-limit cooldowns after a usage reset. See `host/cliproxyapi/README.md`. |
 
 ## Configure
@@ -250,8 +246,8 @@ Back these up together: `/var/lib/srv/state`, `/srv/jail/.start-receipts` and
 `/etc/srv` on every backend, `/var/lib/iphone-broker` (lease state,
 broker-installed apps, signing key and certificate) on omarchy-1, and
 `/usr/local/var/srv-orbs/dispatch*`, `/usr/local/var/garm` and
-`/usr/local/etc/garm` on winstons-mac-mini, plus the agents' data there
-(`srv-omb/README.md`, "Backups and secrets").
+`/usr/local/etc/garm` on winstons-mac-mini, plus the Personal Ops stack's data
+there (`srv-fleet/README.md`, "Backups & Secrets").
 
 ## Secrets
 
@@ -270,9 +266,9 @@ Where they live (never in this repo):
   passed to `iphone-broker` as systemd credentials.
   `/var/lib/iphone-broker/signing/key.pem` is the broker's development
   signing key.
-- winstons-mac-mini: OpenMausBot's engine keys and MCP sign-ins in
-  `~/.openmausbot`; Kody's admin token and master key and Executor's keys in
-  their Docker volumes.
+- winstons-mac-mini: 1Password Connect's `1password-credentials.json` and
+  client `token` in `~/.local/share/srv-ops/1password-connect`; Kody's admin
+  token and master key and Executor's keys in their Docker volumes.
 
 ## License
 

@@ -1,13 +1,18 @@
-# Standalone Personal Ops stack on winstons-mac-mini (rendered by srv-fleet/install-ops-macos.sh
-# into $AGENTS_DIR/mcp/compose.yaml). Replaces srv-omb/mcp.compose.yaml.example without losing
-# existing Kody/Executor data: keeps `name: agents-mcp` so `agents-mcp_kody-data` and
-# `agents-mcp_executor-data` Docker volumes carry forward untouched.
+# Personal Ops stack on winstons-mac-mini: 1Password Connect, Kody and Executor,
+# rendered by srv-fleet/install-ops-macos.sh into $AGENTS_DIR/mcp/compose.yaml.
+# The project name `agents-mcp` owns the `agents-mcp_kody-data` and
+# `agents-mcp_executor-data` volumes, which hold every Kody and Executor account.
 #
 # Security invariants:
 #   - All services bind strictly to 127.0.0.1 (never 0.0.0.0).
-#   - 1Password Connect (:8080) is NEVER published on Tailscale Serve or LAN.
+#   - 1Password Connect is NEVER published on Tailscale Serve or LAN.
 #   - 1password/connect-api and connect-sync are pinned to the same release tag.
 #   - 1password-credentials.json stays 0600 outside git and never mounts into VMs.
+#
+# connect-sync keeps an encrypted copy of the granted vaults in op-connect-data
+# (a cache: it fills again from 1Password.com); connect-api serves reads from it.
+# The two find each other on the bus port. Neither image has a shell or HTTP
+# client, so install-ops-macos.sh checks health from the host instead.
 name: agents-mcp
 
 services:
@@ -17,24 +22,23 @@ services:
     restart: unless-stopped
     ports:
       - '127.0.0.1:@OP_CONNECT_PORT@:8080'
+    environment:
+      OP_BUS_PORT: 11220
+      OP_BUS_PEERS: onepassword-connect-sync:11220
     volumes:
       - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
       - op-connect-data:/home/opuser/.op/data
-    healthcheck:
-      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/health']
-      interval: 30s
-      timeout: 5s
-      retries: 3
 
   onepassword-connect-sync:
     image: 1password/connect-sync:@OP_CONNECT_VERSION@
     init: true
     restart: unless-stopped
+    environment:
+      OP_BUS_PORT: 11220
+      OP_BUS_PEERS: onepassword-connect-api:11220
     volumes:
       - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
       - op-connect-data:/home/opuser/.op/data
-    depends_on:
-      - onepassword-connect-api
 
   kody:
     image: @KODY_IMAGE@
