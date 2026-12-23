@@ -2,33 +2,30 @@
 
 `srv-openbot` is a daemon on the Mac that runs OpenBot. It gives OpenBot
 threads their own srv Firecracker microVM, so an agent works in a disposable
-Linux machine and not on the Mac. Agents on omp run in the VM entirely; for
-agents on Pi, Pi stays on the Mac and its file and shell tools run in the VM.
-OpenBot knows nothing about VMs: it passes each agent process the identity of
+Linux machine and not on the Mac. It works for agents on omp, which run in the
+VM entirely.
+OpenBot knows nothing about VMs: it passes each omp process the identity of
 its thread and sends this daemon its thread list. Which agents get a VM is
 decided here, in `config.toml`. The default is none.
 
 ```
 OpenBot ── thread list ──────────────> srv-openbot ──ssh SRV_FRONT_HOST new/start/stop/delete ob-…
    │                                      ^     │
-   ├─ pi --extension pi-extension ─ensure─┤     └─ssh root@ob-…: workspace and omp setup
-   │          │        + leases           │
-   │          └─ssh root@ob-…: every file and shell tool ──> VM ob-<16 hex> (/workspace)
+   │                                      │     └─ssh root@ob-…: workspace and omp setup
    └─ srv-openbot acp -- omp acp ──ensure─┘
               │        + leases
               └─ssh root@ob-…: omp acp, whole ─────────────> VM ob-<16 hex> (/workspace)
                  reverse forwards: model API, MCP servers
 ```
 
-If a thread belongs in a VM and the VM or the daemon is not available, its
-tools, or its omp, fail. They never fall back to the Mac.
+If a thread belongs in a VM and the VM or the daemon is not available, its omp
+fails. It never falls back to the Mac.
 
 ## Components
 
 | Piece | Where |
 |---|---|
 | Daemon and CLI | `cmd/srv-openbot` → `~/.local/bin/srv-openbot` |
-| Pi extension | `pi-extension/`: runs Pi's tools in the VM |
 | omp bridge | `srv-openbot acp`: connects OpenBot to omp in the VM |
 | srv client | `../pkg/srv`, shared with `../srv-gha/garm-provider-srv` |
 | Config | `config.toml.example` → `~/.config/srv-openbot/config.toml` |
@@ -55,7 +52,7 @@ The build needs `../pkg/srv` from the same checkout. The first run writes the
 config from `../site.env` (`SRV_FRONT_HOST`, `SRV_OPENBOT_IMAGE`). To upgrade,
 build and run it again: config and records are kept, and VMs keep running.
 
-Agents on omp also need the Mac's `~/.omp/agent/models.yml` with the provider
+It also needs the Mac's `~/.omp/agent/models.yml` with the provider
 `model_provider`, CLIProxyAPI at `model_upstream` and its key in
 `model_key_file`.
 
@@ -64,7 +61,6 @@ Then set these in OpenBot's environment and restart it:
 ```sh
 OPENBOT_SANDBOX_SOCKET=$HOME/.local/state/srv-openbot/api.sock
 OPENBOT_SANDBOX_ACP=$HOME/.local/bin/srv-openbot
-OPENBOT_SANDBOX_EXTENSION=/path/to/srv-ops/srv-openbot/pi-extension/index.ts
 ```
 
 ## Config
@@ -92,7 +88,7 @@ A new VM is prepared once, in this order:
    VM without credentials and never prompts, so a private repository needs a
    URL or an image that carries them.
 3. `setup_script`, a file on the Mac, is copied to the VM and run by `bash` as
-   root in `/workspace`. If it fails, the thread's tools report the end of its
+   root in `/workspace`. If it fails, the thread reports the end of its
    output and the next attempt runs it again in the same VM, so write it to
    tolerate a second run.
 
@@ -100,7 +96,7 @@ Every VM, spares included, also gets the omp release `omp_version` in
 `/usr/local/bin/omp`. It is downloaded from GitHub (about 390 MB, 5 seconds) and
 used only if its checksum is `omp_sha256`. After a change of both keys, a VM
 gets the new release on its next use. If the download fails, so does the first
-use, for agents on Pi too; the next one tries again.
+use; the next one tries again.
 
 ### Branched threads
 
@@ -114,7 +110,7 @@ stops it again afterwards), copies the files, runs `setup_script`, and creates
 source VM come back only if `setup_script` installs them. omp's sessions are
 outside `/workspace` too, so omp does not have the source thread's session.
 
-If the copy fails, the thread's tools fail with the reason, and the next
+If the copy fails, the thread fails with the reason, and the next
 attempt starts over with an empty `/workspace` and a new copy. A branch never
 silently starts empty: for the same reason a thread with no VM yet waits up to
 15 seconds for OpenBot's thread list to include it, then fails.
@@ -177,8 +173,8 @@ started stay up. Several bridges can use one VM at once.
 
 | Event | VM |
 |---|---|
-| First tool use in a thread, or its first omp session | created, or taken from the warm pool, and prepared |
-| Pi or omp works (it holds a lease) | never stopped or deleted by the daemon |
+| First omp session of a thread | created, or taken from the warm pool, and prepared |
+| omp works (its bridge holds a lease) | never stopped or deleted by the daemon |
 | No lease and no use for `idle_timeout` | stopped; the disk is kept |
 | Next use | started again (about 12 s) |
 | Thread archived | stopped once its lease ends; the disk is kept |
@@ -197,7 +193,7 @@ starts fail until one stops.
 
 ```sh
 srv-openbot status           # sandboxes, their threads and state
-srv-openbot stop ob-…        # keeps the disk; the next tool use starts it again
+srv-openbot stop ob-…        # keeps the disk; the next message starts it again
 srv-openbot delete ob-…      # deletes VM and disk
 launchctl kickstart -k gui/$(id -u)/srv-openbot   # restart, e.g. after a config change
 tail -f ~/Library/Logs/srv-openbot.log
@@ -247,14 +243,13 @@ ssh -N -L 4848:127.0.0.1:4848 root@<vm>
 Do not `migrate` an `ob-*` VM to another host: its record names the host it was
 created on.
 
-## Limitation: only agents on omp and Pi use a VM
+## Limitation: only agents on omp use a VM
 
-A `mode` has an effect only on agents whose OpenBot provider is omp, which runs
-in the VM whole, or runs on Pi (Pi, Inception, DeepSeek, OpenRouter), whose tools
-run in the VM. **An agent on Claude Code, Codex or another provider still runs
-its tools on the Mac**, whatever its `mode` says, also after a switch to a backup
-model. MCP servers and OpenBot's own tools run on the Mac for every agent; an
-OpenBot tool that takes a file path reads the Mac's file.
+A `mode` has an effect only on agents that run on omp, a custom agent in OpenBot
+whose command is `omp`. **An agent on Claude Code, Codex, Pi or another provider
+runs its tools on the Mac**, whatever its `mode` says, also after a switch to a
+backup model. MCP servers and OpenBot's own tools run on the Mac for every agent;
+an OpenBot tool that takes a file path reads the Mac's file.
 
 ## Limitation: the network between sandboxes depends on the tailnet policy
 

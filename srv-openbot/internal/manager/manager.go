@@ -1,6 +1,6 @@
 // Package manager runs one srv microVM per OpenBot thread or agent: it
 // creates, prepares, stops and deletes them, and serves the HTTP API OpenBot
-// and its Pi extension use.
+// and the omp bridge use.
 package manager
 
 import (
