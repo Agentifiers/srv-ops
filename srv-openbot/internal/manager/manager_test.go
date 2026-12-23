@@ -141,6 +141,8 @@ func (e *env) local(vm, command string) string {
 		"/workspace", e.path(vm, "workspace"),
 		"/var/lib/srv-openbot", e.path(vm, "state"),
 		"HOME=/root", "HOME="+e.path(vm, "home"),
+		OMPDir, e.path(vm, "lib"),
+		OMPPath, e.path(vm, "bin", "omp"),
 	).Replace(command)
 }
 

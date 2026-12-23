@@ -21,6 +21,16 @@ image = "@SRV_OPENBOT_IMAGE@"
 # warm_pool = 0           # booted spare VMs in total, spread over the sizes the agents use
 # ready_timeout = "5m"    # bound for `srv new`, and for srv-ready plus guest SSH
 
+# omp runs in the VM for agents that use it (README "omp agents"). Every VM
+# gets this release, whose omp-linux-x64 must have this SHA256.
+# omp_version = "19.8.9"
+# omp_sha256 = "9e7bc1217986edbf40c013fa89b41bced3b8befd427bace736d0aa74415108e9"
+# Its model calls go to this address on the Mac, with the key in this file. The
+# key never enters a VM.
+# model_upstream = "http://127.0.0.1:8318"                     # scheme://host:port only
+# model_key_file = "~/.config/cliproxyapi/token-proxy-key"     # absolute path; no "~" when set here
+# model_provider = "tokens"   # the one provider copied from the Mac's ~/.omp/agent/models.yml
+
 # Agents without a section below. "local" leaves them on the host.
 # default_mode = "local"
 

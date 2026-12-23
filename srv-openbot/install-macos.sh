@@ -9,7 +9,8 @@
 # The first run renders config.toml.example with ../site.env to
 # ~/.config/srv-openbot/config.toml. Re-running replaces the binary and the
 # plist and restarts the daemon; the config and the sandbox records are kept,
-# and VMs keep running.
+# and VMs keep running. omp sessions that run through the old binary go on with
+# it until they end.
 set -euo pipefail
 
 [[ $(id -u) != 0 ]] || { echo "run as the user who runs OpenBot, without sudo" >&2; exit 1; }
@@ -55,3 +56,4 @@ for _ in $(seq 30); do
 done
 launchctl print "$domain/srv-openbot" | awk '/^\tstate = /{s=$3} /^\tpid = /{p=$3} END{print "srv-openbot: state=" s, "pid=" p}'
 "$bin" status || { echo "srv-openbot is not answering; see $log" >&2; exit 1; }
+echo "OpenBot's environment needs OPENBOT_SANDBOX_ACP=$bin and the other variables in $HERE/README.md (\"Install\")"

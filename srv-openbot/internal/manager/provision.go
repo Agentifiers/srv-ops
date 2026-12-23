@@ -118,6 +118,9 @@ func (m *Manager) advance(ctx context.Context, sb *sandbox, agent Agent, fresh b
 			return err
 		}
 	}
+	if err := m.installOMP(ctx, sb); err != nil {
+		return err
+	}
 	return m.update(sb, func(r *Record) error {
 		r.LastActiveAt, r.DeleteAfter = m.now().UTC(), nil
 		return nil
@@ -154,6 +157,9 @@ func (m *Manager) create(ctx context.Context, sb *sandbox, fresh bool) error {
 	}
 	next := Setup
 	if m.record(sb).AgentID == "" {
+		if err := m.installOMP(ctx, sb); err != nil {
+			return m.discard(ctx, sb, err)
+		}
 		next = Spare
 	}
 	return m.transition(sb, next, nil)

@@ -410,7 +410,7 @@ func (r *Record) view() View {
 		Host:        r.Host,
 		State:       r.State.api(),
 		SSHTarget:   "root@" + r.ID,
-		Workspace:   workspace,
+		Workspace:   Workspace,
 		PreviewHost: r.ID,
 	}
 }

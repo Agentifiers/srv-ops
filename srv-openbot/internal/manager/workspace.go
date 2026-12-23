@@ -16,7 +16,8 @@ import (
 	"github.com/Agentifiers/srv-ops/pkg/srv"
 )
 
-const workspace = "/workspace"
+// Workspace is the directory in a VM that agents work in.
+const Workspace = "/workspace"
 
 // The guest scripts keep their progress in /var/lib/srv-openbot, so a setup
 // that was cut short resumes where it stopped: `filled` exists once the
@@ -24,7 +25,7 @@ const workspace = "/workspace"
 // makes a retry wait for a script that outlived its ssh session.
 const guestPreamble = `set -eu
 state=/var/lib/srv-openbot
-mkdir -p "$state" ` + workspace + `
+mkdir -p "$state" ` + Workspace + `
 exec 9>"$state/lock"
 flock 9
 export HOME=/root GIT_TERMINAL_PROMPT=0
@@ -38,11 +39,11 @@ const (
 	// prepareScript prints "filled" if the workspace is complete, else
 	// empties it.
 	prepareScript = guestPreamble + `if [ -e "$state/filled" ]; then echo filled; exit 0; fi
-find ` + workspace + ` -mindepth 1 -delete
+find ` + Workspace + ` -mindepth 1 -delete
 `
 	// cloneScript REPO BASE_REF BRANCH
-	cloneScript = guestPreamble + `git clone -q -- "$1" ` + workspace + ` 9>&-
-cd ` + workspace + `
+	cloneScript = guestPreamble + `git clone -q -- "$1" ` + Workspace + ` 9>&-
+cd ` + Workspace + `
 [ -z "$2" ] || git checkout -q "$2"
 use_branch "$3"
 `
@@ -51,25 +52,26 @@ use_branch "$3"
 	// setupScript runs the host's setup script, given on stdin.
 	setupScript = guestPreamble + `[ ! -e "$state/setup" ] || exit 0
 cat >"$state/setup.sh"
-cd ` + workspace + `
+cd ` + Workspace + `
 bash "$state/setup.sh" </dev/null >&2 9>&-
 touch "$state/setup"
 `
 	// branchScript BRANCH
-	branchScript = guestPreamble + `cd ` + workspace + `
+	branchScript = guestPreamble + `cd ` + Workspace + `
 [ -e .git ] || exit 0
 use_branch "$1"
 `
-	packCommand   = `tar -C ` + workspace + ` -cpf - .`
-	unpackCommand = `flock /var/lib/srv-openbot/lock tar -C ` + workspace + ` -xpf -`
+	packCommand   = `tar -C ` + Workspace + ` -cpf - .`
+	unpackCommand = `flock /var/lib/srv-openbot/lock tar -C ` + Workspace + ` -xpf -`
 )
 
-func guestArgs(id, command string) []string {
+// GuestArgs returns the ssh arguments that run command as root in VM id.
+func GuestArgs(id, command string) []string {
 	return append([]string{"-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=15"}, srv.GuestSSHArgs(id, command)...)
 }
 
 func (m *Manager) guest(ctx context.Context, id string, stdin []byte, command string) ([]byte, error) {
-	return m.run(ctx, stdin, "ssh", guestArgs(id, command)...)
+	return m.run(ctx, stdin, "ssh", GuestArgs(id, command)...)
 }
 
 func (m *Manager) guestScript(ctx context.Context, id, script string, stdin []byte, args ...string) (string, error) {
@@ -89,7 +91,7 @@ func (m *Manager) fillWorkspace(ctx context.Context, sb *sandbox, agent Agent) e
 	branch := rec.gitBranch()
 	have, err := m.guestScript(ctx, sb.id, prepareScript, nil)
 	if err != nil {
-		return brief("preparing "+workspace, err)
+		return brief("preparing "+Workspace, err)
 	}
 	if have != "filled" {
 		switch {
@@ -103,7 +105,7 @@ func (m *Manager) fillWorkspace(ctx context.Context, sb *sandbox, agent Agent) e
 			}
 		}
 		if _, err := m.guestScript(ctx, sb.id, filledScript, nil); err != nil {
-			return brief("preparing "+workspace, err)
+			return brief("preparing "+Workspace, err)
 		}
 	}
 	if agent.SetupScript != "" {
@@ -210,7 +212,7 @@ func (m *Manager) copyWorkspace(ctx context.Context, sb *sandbox, from string) e
 		return err
 	}
 	defer giveBack()
-	return m.pipe(ctx, guestArgs(from, packCommand), guestArgs(sb.id, unpackCommand))
+	return m.pipe(ctx, GuestArgs(from, packCommand), GuestArgs(sb.id, unpackCommand))
 }
 
 // borrow waits until no client works in sandbox id, makes sure it runs and

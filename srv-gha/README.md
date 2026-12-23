@@ -327,12 +327,12 @@ by hand. Example policy fragment with the default tags (`SITE_TAG_SRV=tag:srv`,
 ]
 ```
 
-The tailnet currently uses the default allow-all grant (`src * → dst *`), so
-`$SITE_TAG_GHA` VMs can reach every other tailnet node. srv's control plane
-rejects tagged callers, so a CI VM cannot drive srv either way, but replacing
-allow-all with explicit grants like the ones above restricts CI egress to
-`$GARM_TAILNET_IP` on `$GARM_API_PORT` and `$BAZEL_REMOTE_TAILNET_IP` on
-`$BAZEL_REMOTE_GRPC_PORT`.
+The tailnet has had such explicit grants in place of the default allow-all grant
+(`src * → dst *`) since 2026-12-22. `$SITE_TAG_GHA` VMs, which include
+srv-openbot's sandboxes, reach only `$GARM_TAILNET_IP` on `$GARM_API_PORT` and
+`$BAZEL_REMOTE_TAILNET_IP` on `$BAZEL_REMOTE_GRPC_PORT` on the tailnet (both are
+the Mac), and the internet. They reach no other tailnet node, each other
+included. A new service on the tailnet that CI needs must get its own grant.
 
 ## Rebuilding the image
 

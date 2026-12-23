@@ -130,7 +130,8 @@ ram = "16G"
 		t.Fatal(err)
 	}
 	if cfg.DefaultMode != ModeLocal || cfg.CPUs != 4 || cfg.RAM.String() != "8G" || cfg.Disk.String() != "40G" ||
-		cfg.IdleTimeout.Duration != 2*time.Hour || cfg.Retention.Duration != 168*time.Hour || cfg.MaxRunning != 60 || cfg.WarmPool != 0 {
+		cfg.IdleTimeout.Duration != 2*time.Hour || cfg.Retention.Duration != 168*time.Hour || cfg.MaxRunning != 60 || cfg.WarmPool != 0 ||
+		cfg.OMPVersion != "19.8.9" || cfg.ModelUpstream != "http://127.0.0.1:8318" || cfg.ModelProvider != "tokens" || !filepath.IsAbs(cfg.ModelKeyFile) {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if a := cfg.agent("agent-1"); a.Mode != ModeHybrid || a.RAM.String() != "16G" || a.CPUs != 4 {
@@ -139,7 +140,8 @@ ram = "16G"
 	for _, bad := range []string{
 		"idle = \"2h\"", "[agents.x]\nmod = \"agent\"", "[agents.x]\nmode = \"vm\"", "ram = 8", "ram = \"8\"", "idle_timeout = \"0s\"",
 		"state_dir = \"state\"", "image = \"Bad_Image\"", "[agents.x]\nsetup_script = \"setup.sh\"", "[agents.x]\nrepo = \"--upload-pack=x\"",
-		"warm_pool = 60",
+		"warm_pool = 60", "omp_version = \"latest\"", "omp_sha256 = \"abc\"", "model_key_file = \"key\"", "model_provider = \"\"",
+		"model_upstream = \"127.0.0.1:8318\"", "model_upstream = \"http://127.0.0.1:8318/v0\"", "model_upstream = \"http://u:p@127.0.0.1:8318\"",
 	} {
 		write(t, path, bad)
 		if _, err := LoadConfig(path); err == nil {

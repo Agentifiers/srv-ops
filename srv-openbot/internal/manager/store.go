@@ -33,6 +33,8 @@ type Record struct {
 	Error string `json:"error,omitempty"`
 	Owner
 	Shape
+	// OMP is the checksum of the omp binary installed in the VM.
+	OMP string `json:"omp,omitempty"`
 	// BranchFrom is the sandbox whose workspace this one starts from.
 	BranchFrom   string     `json:"branch_from,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`

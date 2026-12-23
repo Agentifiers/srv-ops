@@ -33,6 +33,25 @@ type Sandboxes struct {
 	Sandboxes []ListedView `json:"sandboxes"`
 }
 
+// EnsureRequest is the body of POST /v1/sandboxes/ensure.
+type EnsureRequest struct {
+	ServerID string `json:"serverId"`
+	AgentID  string `json:"agentId"`
+	ThreadID string `json:"threadId"`
+	Main     *bool  `json:"main"`
+}
+
+// Ensured answers an EnsureRequest. Mode is "local", or "vm" with a sandbox.
+type Ensured struct {
+	Mode    string `json:"mode"`
+	Sandbox *View  `json:"sandbox,omitempty"`
+}
+
+// LeaseRequest is the body of PUT /v1/sandboxes/{id}/leases/{leaseId}.
+type LeaseRequest struct {
+	TTLSeconds int64 `json:"ttlSeconds"`
+}
+
 // ErrorBody is the body of every error response.
 type ErrorBody struct {
 	Error string `json:"error"`
@@ -102,12 +121,7 @@ func decode(r *http.Request, v any) error {
 }
 
 func (m *Manager) handleEnsure(r *http.Request) (int, any, error) {
-	var req struct {
-		ServerID string `json:"serverId"`
-		AgentID  string `json:"agentId"`
-		ThreadID string `json:"threadId"`
-		Main     *bool  `json:"main"`
-	}
+	var req EnsureRequest
 	if err := decode(r, &req); err != nil {
 		return 0, nil, err
 	}
@@ -116,19 +130,14 @@ func (m *Manager) handleEnsure(r *http.Request) (int, any, error) {
 	}
 	o, ok := m.cfg.agent(req.AgentID).owner(req.ServerID, req.AgentID, req.ThreadID, *req.Main)
 	if !ok {
-		return http.StatusOK, map[string]string{"mode": "local"}, nil
+		return http.StatusOK, Ensured{Mode: "local"}, nil
 	}
 	v, err := m.ensure(r.Context(), o)
-	return http.StatusOK, struct {
-		Mode    string `json:"mode"`
-		Sandbox View   `json:"sandbox"`
-	}{"vm", v}, err
+	return http.StatusOK, Ensured{Mode: "vm", Sandbox: &v}, err
 }
 
 func (m *Manager) handleLease(r *http.Request) (int, any, error) {
-	var req struct {
-		TTLSeconds int64 `json:"ttlSeconds"`
-	}
+	var req LeaseRequest
 	if err := decode(r, &req); err != nil {
 		return 0, nil, err
 	}

@@ -4,13 +4,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Agentifiers/srv-ops/pkg/srv"
+	"github.com/Agentifiers/srv-ops/srv-openbot/internal/bridge"
 	"github.com/Agentifiers/srv-ops/srv-openbot/internal/manager"
 )
 
@@ -29,6 +28,9 @@ const usage = `usage: srv-openbot COMMAND [-config FILE]
   status      list sandboxes
   stop ID     stop a sandbox now, whatever its leases; the disk is kept
   delete ID   delete a sandbox and its disk now, whatever its leases
+  acp -- omp acp
+              speak ACP on stdin and stdout with omp in the thread's VM, or
+              run the command here if the thread has none; OpenBot runs this
 
 The default FILE is ~/.config/srv-openbot/config.toml.
 `
@@ -57,6 +59,11 @@ func run(args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return errUsage
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if command == "acp" && flags.NArg() > 0 {
+		return acp(ctx, *config, flags.Args())
+	}
 	operands := map[string]int{"serve": 0, "status": 0, "stop": 1, "delete": 1}
 	if n, ok := operands[command]; !ok || flags.NArg() != n {
 		return errUsage
@@ -72,23 +79,22 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	client := manager.NewClient(cfg.Socket)
 	id := url.PathEscape(flags.Arg(0))
 	switch command {
 	case "serve":
-		return serve(cfg)
+		return serve(ctx, cfg)
 	case "status":
-		return status(cfg)
+		return status(ctx, client)
 	case "stop":
-		return call(cfg, http.MethodPost, "/v1/sandboxes/"+id+"/stop", nil)
+		return client.Call(ctx, http.MethodPost, "/v1/sandboxes/"+id+"/stop", nil, nil)
 	default:
-		return call(cfg, http.MethodDelete, "/v1/sandboxes/"+id, nil)
+		return client.Call(ctx, http.MethodDelete, "/v1/sandboxes/"+id, nil, nil)
 	}
 }
 
-func serve(cfg *manager.Config) error {
+func serve(ctx context.Context, cfg *manager.Config) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	m, err := manager.New(cfg, srv.ExecRunner, manager.ExecPipe, log)
 	if err != nil {
 		return err
@@ -102,37 +108,25 @@ func serve(cfg *manager.Config) error {
 	return m.Serve(ctx, l)
 }
 
-func call(cfg *manager.Config, method, path string, result any) error {
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return new(net.Dialer).DialContext(ctx, "unix", cfg.Socket)
-		},
-	}}
-	req, err := http.NewRequest(method, "http://srv-openbot"+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("is the daemon running? %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		var body manager.ErrorBody
-		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body.Error == "" {
-			return errors.New(resp.Status)
-		}
-		return errors.New(body.Error)
-	}
-	if result == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(result)
+// acp never returns for a thread that runs on this host: the process becomes
+// the command.
+func acp(ctx context.Context, config string, command []string) error {
+	// A client that is gone is a write error to clean up after. Caught, not
+	// ignored: the command would inherit that.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return bridge.Run(ctx, bridge.Options{
+		Config:  config,
+		Command: command,
+		Getenv:  os.Getenv,
+		Stdin:   os.Stdin,
+		Stdout:  os.Stdout,
+		Stderr:  os.Stderr,
+	})
 }
 
-func status(cfg *manager.Config) error {
+func status(ctx context.Context, client *manager.Client) error {
 	var list manager.Sandboxes
-	if err := call(cfg, http.MethodGet, "/v1/sandboxes", &list); err != nil {
+	if err := client.Call(ctx, http.MethodGet, "/v1/sandboxes", nil, &list); err != nil {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)

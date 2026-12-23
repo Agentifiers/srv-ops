@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -129,8 +130,19 @@ type Config struct {
 	DefaultMode Mode `toml:"default_mode"`
 	// ReadyTimeout bounds each wait while a VM boots: `srv new`, srv
 	// readiness and guest SSH.
-	ReadyTimeout Duration         `toml:"ready_timeout"`
-	Agents       map[string]Agent `toml:"agents"`
+	ReadyTimeout Duration `toml:"ready_timeout"`
+	// OMPVersion is the omp release installed in every VM; its linux-x64
+	// binary must have the checksum OMPSHA256.
+	OMPVersion string `toml:"omp_version"`
+	OMPSHA256  string `toml:"omp_sha256"`
+	// ModelUpstream is the model API on this host that omp in a VM reaches
+	// through the bridge, which adds the key in ModelKeyFile.
+	ModelUpstream string `toml:"model_upstream"`
+	ModelKeyFile  string `toml:"model_key_file"`
+	// ModelProvider is the one provider of this host's omp models.yml that
+	// VMs get.
+	ModelProvider string           `toml:"model_provider"`
+	Agents        map[string]Agent `toml:"agents"`
 }
 
 // DefaultConfigPath is ~/.config/srv-openbot/config.toml.
@@ -151,18 +163,23 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	state := filepath.Join(home, ".local/state/srv-openbot")
 	cfg := &Config{
-		SrvHost:      "srv-front",
-		Socket:       filepath.Join(state, "api.sock"),
-		StateDir:     state,
-		Image:        "arch",
-		CPUs:         4,
-		RAM:          8 * 1024,
-		Disk:         40 * 1024,
-		IdleTimeout:  Duration{2 * time.Hour},
-		Retention:    Duration{168 * time.Hour},
-		MaxRunning:   60,
-		DefaultMode:  ModeLocal,
-		ReadyTimeout: Duration{5 * time.Minute},
+		SrvHost:       "srv-front",
+		Socket:        filepath.Join(state, "api.sock"),
+		StateDir:      state,
+		Image:         "arch",
+		CPUs:          4,
+		RAM:           8 * 1024,
+		Disk:          40 * 1024,
+		IdleTimeout:   Duration{2 * time.Hour},
+		Retention:     Duration{168 * time.Hour},
+		MaxRunning:    60,
+		DefaultMode:   ModeLocal,
+		ReadyTimeout:  Duration{5 * time.Minute},
+		OMPVersion:    "19.8.9",
+		OMPSHA256:     "9e7bc1217986edbf40c013fa89b41bced3b8befd427bace736d0aa74415108e9",
+		ModelUpstream: "http://127.0.0.1:8318",
+		ModelKeyFile:  filepath.Join(home, ".config/cliproxyapi/token-proxy-key"),
+		ModelProvider: "tokens",
 	}
 	md, err := toml.DecodeFile(path, cfg)
 	if err != nil {
@@ -181,6 +198,11 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	return cfg, nil
 }
+
+var (
+	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	sha256RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // imageRE is the name contract srv enforces for instances and images.
 var imageRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -213,6 +235,17 @@ func (c *Config) validate() error {
 		return fmt.Errorf("max_running must be at least 1")
 	case c.WarmPool < 0 || c.WarmPool >= c.MaxRunning:
 		return fmt.Errorf("warm_pool must be at least 0 and below max_running")
+	case !versionRE.MatchString(c.OMPVersion):
+		return fmt.Errorf("invalid omp_version %q: want e.g. 19.8.9", c.OMPVersion)
+	case !sha256RE.MatchString(c.OMPSHA256):
+		return fmt.Errorf("omp_sha256 must be 64 lowercase hex digits")
+	case !filepath.IsAbs(c.ModelKeyFile):
+		return fmt.Errorf("model_key_file must be an absolute path")
+	case c.ModelProvider == "":
+		return fmt.Errorf("model_provider must not be empty")
+	}
+	if u, err := url.Parse(c.ModelUpstream); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || c.ModelUpstream != u.Scheme+"://"+u.Host {
+		return fmt.Errorf("model_upstream must be scheme://host:port and nothing more")
 	}
 	for id, a := range c.Agents {
 		switch {
