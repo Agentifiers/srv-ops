@@ -12,9 +12,9 @@ Executor + 1Password Connect, and stock T3 Connect (zero Tailscale).
 
 | File | Purpose |
 |---|---|
-| `ops-compose.yaml.example`, `install-ops-macos.sh` | Personal 1Password Connect + Kody + Executor (`name: agents-mcp`, owning `agents-mcp_kody-data` and `agents-mcp_executor-data`). 1Password Connect stays strictly on `127.0.0.1:18480`; Kody and Executor are on the tailnet at `:8456` and `:4443`. |
+| `ops-compose.yaml.example`, `install-ops-macos.sh` | Personal Executor (`name: agents-mcp`, owning `agents-mcp_executor-data`), on the tailnet at `:4443`. Kody and 1Password Connect run on exe.dev instead; see [`../srv-openbot`](../srv-openbot/README.md#kody-one-user-per-agent). |
 | `executor-apps/`, `deploy-executor-apps.sh` | Executor apps, one directory each, created or updated by `deploy-executor-apps.sh` (needs the `executor` CLI signed in with `executor login --host https://<agents host>:4443`, approving All apps). An app's `skill-sources` pins GitHub skill folders by commit; the script packages them into the app on every deploy, so reads need no fetch. `shared-skills` serves [pstack](https://github.com/cursor/plugins/tree/main/pstack) to every agent connected to Executor (MCP `skills` tool, or `skill://shared-skills/<name>/SKILL.md`). |
-| `provision-ops-vm.sh` | Optional unattended-boot Linux `srv` VM (`ops-personal`) so power loss on `winstons-mac-mini` (no auto-login) never stalls Kody/Executor/1P Connect. |
+| `provision-ops-vm.sh` | Optional unattended-boot Linux `srv` VM (`ops-personal`) so power loss on `winstons-mac-mini` (no auto-login) never stalls Executor. |
 | `build-image.sh`, `guest/` | Builds `t3-personal` layered on `amp-orb`: installs `fleet-guest` (AF_VSOCK `:4050`, CID 2 only), `wayvnc`, headed Chrome (`labwc` + CDP `:9222`, direct home-IP NAT), `fstrim.timer`, and disables Tailscale + `srv-orb-guest.service`. |
 | `host/install-vsock-bridge.sh`, `host/srv-vsock-bridge.service.example` | Installs `srv-vsock-bridge` on `omarchy-1..3`, bound strictly to each host's Tailscale IP `:4051` with shared secret `/etc/srv/vsock-bridge.token`. |
 | `pool-policy.json.example`, `host/check-host-health.sh` | Shared capacity governance beside `srv-orbs` / `srv-gha` / `iphone-broker` plus Btrfs free-space and stuck `cleanup_fences` checks. |
@@ -22,7 +22,7 @@ Executor + 1Password Connect, and stock T3 Connect (zero Tailscale).
 
 ## Canary Rollout & Rollback
 
-1. **Bring up the standalone Personal Ops stack (preserves Kody/Executor volumes):**
+1. **Bring up the standalone Personal Ops stack (preserves the Executor volume):**
    ```sh
    srv-fleet/install-ops-macos.sh
    ```
@@ -44,5 +44,5 @@ Executor + 1Password Connect, and stock T3 Connect (zero Tailscale).
 ## Backups & Secrets
 
 Add to the coordinated backup set in the top-level `README.md`:
-- `winstons-mac-mini`: `/usr/local/var/agent-fleet/` (`fleet-state.json`, encrypted `cookies.vault.enc`), `/usr/local/etc/agent-fleet/secrets/`, `1password-credentials.json` (offline recovery), and `agents-mcp_op-connect-data` / `agents-mcp_kody-data` / `agents-mcp_executor-data`.
+- `winstons-mac-mini`: `/usr/local/var/agent-fleet/` (`fleet-state.json`, encrypted `cookies.vault.enc`), `/usr/local/etc/agent-fleet/secrets/`, and `agents-mcp_executor-data`.
 - `omarchy-1..3`: `/etc/srv/vsock-bridge.token` and Btrfs snapshots of Persistent Lead VM disks (`btrfs send/receive` to a sibling backend).

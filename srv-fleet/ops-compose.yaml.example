@@ -1,56 +1,12 @@
-# Personal Ops stack on winstons-mac-mini: 1Password Connect, Kody and Executor,
-# rendered by srv-fleet/install-ops-macos.sh into $AGENTS_DIR/mcp/compose.yaml.
-# The project name `agents-mcp` owns the `agents-mcp_kody-data` and
-# `agents-mcp_executor-data` volumes, which hold every Kody and Executor account.
+# Personal Ops stack on winstons-mac-mini: Executor, rendered by
+# srv-fleet/install-ops-macos.sh into $AGENTS_DIR/mcp/compose.yaml.
+# The project name `agents-mcp` owns the `agents-mcp_executor-data` volume, which
+# holds every Executor account.
 #
-# Security invariants:
-#   - All services bind strictly to 127.0.0.1 (never 0.0.0.0).
-#   - 1Password Connect is NEVER published on Tailscale Serve or LAN.
-#   - 1password/connect-api and connect-sync are pinned to the same release tag.
-#   - 1password-credentials.json stays 0600 outside git and never mounts into VMs.
-#
-# connect-sync keeps an encrypted copy of the granted vaults in op-connect-data
-# (a cache: it fills again from 1Password.com); connect-api serves reads from it.
-# The two find each other on the bus port. Neither image has a shell or HTTP
-# client, so install-ops-macos.sh checks health from the host instead.
+# Executor binds strictly to 127.0.0.1 (never 0.0.0.0).
 name: agents-mcp
 
 services:
-  onepassword-connect-api:
-    image: 1password/connect-api:@OP_CONNECT_VERSION@
-    init: true
-    restart: unless-stopped
-    ports:
-      - '127.0.0.1:@OP_CONNECT_PORT@:8080'
-    environment:
-      OP_BUS_PORT: 11220
-      OP_BUS_PEERS: onepassword-connect-sync:11220
-    volumes:
-      - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
-      - op-connect-data:/home/opuser/.op/data
-
-  onepassword-connect-sync:
-    image: 1password/connect-sync:@OP_CONNECT_VERSION@
-    init: true
-    restart: unless-stopped
-    environment:
-      OP_BUS_PORT: 11220
-      OP_BUS_PEERS: onepassword-connect-api:11220
-    volumes:
-      - '@OP_CREDENTIALS_FILE@:/home/opuser/.op/1password-credentials.json:ro'
-      - op-connect-data:/home/opuser/.op/data
-
-  kody:
-    image: @KODY_IMAGE@
-    init: true
-    restart: unless-stopped
-    ports:
-      - '127.0.0.1:@KODY_PORT@:8080'
-    environment:
-      KODY_PUBLIC_URL: https://@AGENTS_FQDN@:@KODY_SERVE_PORT@
-    volumes:
-      - kody-data:/data
-
   executor:
     image: @EXECUTOR_IMAGE@
     init: true
@@ -63,6 +19,4 @@ services:
       - executor-data:/app/data
 
 volumes:
-  op-connect-data:
-  kody-data:
   executor-data:
