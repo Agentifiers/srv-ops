@@ -16,7 +16,7 @@ image = "@SRV_OPENBOT_IMAGE@"
 # disk = "40G"
 
 # idle_timeout = "2h"     # stop a VM this long after its last use, if nothing holds a lease
-# retention = "168h"      # delete a VM this long after OpenBot removed its thread
+# retention = "168h"      # delete a VM this long after its thread was deleted; a deleted agent's go at once
 # max_running = 60        # most VMs running at once, spares included
 # warm_pool = 0           # booted spare VMs in total, spread over the sizes the agents use
 # ready_timeout = "5m"    # bound for `srv new`, and for srv-ready plus guest SSH

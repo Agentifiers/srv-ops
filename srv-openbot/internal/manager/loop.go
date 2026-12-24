@@ -14,6 +14,9 @@ const (
 	reconcileInterval = 10 * time.Minute
 	// archiveGrace covers the moment between an ensure and its first lease.
 	archiveGrace = time.Minute
+	// agentGrace is how long the VMs of a deleted agent are kept, in case
+	// OpenBot's list only missed the agent for a moment.
+	agentGrace = time.Minute
 	// refillBackoff follows a failed attempt to create a spare VM.
 	refillBackoff = 5 * time.Minute
 )
@@ -269,7 +272,10 @@ type Thread struct {
 }
 
 // setThreads replaces a server's thread snapshot and derives from it which
-// sandboxes are scheduled for deletion.
+// sandboxes are scheduled for deletion: soon if their agent is gone, after
+// cfg.Retention if only their thread is. A list without any thread is more
+// likely a lost OpenBot profile than the end of every agent, so it gets the
+// long wait too.
 func (m *Manager) setThreads(serverID string, threads []Thread) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -283,7 +289,8 @@ func (m *Manager) setThreads(serverID string, threads []Thread) error {
 		// A VM shared by an agent's threads stays while any of them does.
 		present[key{t.AgentID, ""}] = true
 	}
-	expiry := m.now().UTC().Add(m.cfg.Retention.Duration)
+	now := m.now().UTC()
+	threadExpiry, agentExpiry := now.Add(m.cfg.Retention.Duration), now.Add(agentGrace)
 	var errs []error
 	for _, sb := range m.sandboxes {
 		r := &sb.rec
@@ -295,9 +302,13 @@ func (m *Manager) setThreads(serverID string, threads []Thread) error {
 			if m.flights[r.Owner] != nil {
 				continue // in use, whatever this snapshot missed
 			}
-			want = &expiry
+			want = &threadExpiry
+			if len(threads) > 0 && !present[key{r.AgentID, ""}] {
+				want = &agentExpiry
+			}
 		}
-		if (want == nil) == (r.DeleteAfter == nil) {
+		// A date that is set may move forward, never back.
+		if want == nil && r.DeleteAfter == nil || want != nil && r.DeleteAfter != nil && !want.Before(*r.DeleteAfter) {
 			continue
 		}
 		errs = append(errs, m.updateLocked(sb, func(r *Record) error {

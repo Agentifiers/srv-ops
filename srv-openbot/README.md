@@ -179,13 +179,18 @@ started stay up. Several bridges can use one VM at once.
 | No lease and no use for `idle_timeout` | stopped; the disk is kept |
 | Next use | started again (about 12 s) |
 | Thread archived | stopped once its lease ends; the disk is kept |
-| Thread gone from OpenBot | deleted after `retention`, unless it comes back first |
+| Thread deleted in OpenBot | deleted after `retention`, unless it comes back first |
+| Agent deleted in OpenBot | all its VMs deleted within two minutes, with everything in them |
 | Preparation failed, unused for `idle_timeout` | deleted |
 | `srv-openbot stop ID` / `delete ID` | stopped / deleted now, even while leased |
 
 A VM shared by an agent's threads counts as archived or gone only when all
 threads that use it are. Leases expire by themselves if their holder crashes, and
-survive a restart of the daemon.
+survive a restart of the daemon. If OpenBot reports no threads at all, as after a
+lost profile or the deletion of the last agent, every VM is kept for `retention`.
+
+srv-front chooses the host of a new VM: the one with the most free memory, then
+the most free disk. A host with more memory than the others can get every VM.
 
 At `max_running` running VMs, spares give way first; after that, new VMs and
 starts fail until one stops.

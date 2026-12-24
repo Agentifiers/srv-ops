@@ -649,12 +649,12 @@ func TestThreadMissingThenBack(t *testing.T) {
 		t.Fatalf("no sandbox of agent %s", agent)
 		return nil
 	}
-	t1, m := Thread{AgentID: "a", ThreadID: "t1"}, Thread{AgentID: "h", ThreadID: "m", Main: true}
-	e.snapshot(t1, m)
+	t0, t1, m := Thread{AgentID: "a", ThreadID: "t0"}, Thread{AgentID: "a", ThreadID: "t1"}, Thread{AgentID: "h", ThreadID: "m", Main: true}
+	e.snapshot(t0, t1, m)
 	if deleteAfter("a") != nil || deleteAfter("h") != nil {
 		t.Fatal("a present thread is scheduled for deletion")
 	}
-	e.snapshot(m)
+	e.snapshot(t0, m)
 	first := deleteAfter("a")
 	if first == nil || deleteAfter("h") != nil {
 		t.Fatalf("deleteAfter: a %v, h %v", first, deleteAfter("h"))
@@ -664,7 +664,7 @@ func TestThreadMissingThenBack(t *testing.T) {
 	}
 	// Repeating the snapshot does not push the date back.
 	e.advance(100 * time.Hour)
-	e.snapshot(m)
+	e.snapshot(t0, m)
 	if got := deleteAfter("a"); got == nil || !got.Equal(*first) {
 		t.Fatalf("deleteAfter moved from %v to %v", first, got)
 	}
@@ -681,10 +681,10 @@ func TestThreadMissingThenBack(t *testing.T) {
 	}
 
 	// Gone for good: a lease still delays the deletion.
-	e.snapshot(m)
+	e.snapshot(t0, m)
 	e.advance(168 * time.Hour)
 	e.ensureLeased(v)
-	e.snapshot(m)
+	e.snapshot(t0, m)
 	e.advance(168*time.Hour + time.Minute)
 	e.m.sweep()
 	if e.vm(v.VM) != "" || e.only().AgentID != "h" {
@@ -698,6 +698,55 @@ func TestThreadMissingThenBack(t *testing.T) {
 	e.snapshot()
 	if deleteAfter("h") == nil {
 		t.Fatal("the agent's VM outlives all of its threads")
+	}
+}
+
+func TestDeletedAgentLosesItsVMsSoon(t *testing.T) {
+	e := newEnv(t, nil)
+	v1, v2, other := e.ensure("a", "t1"), e.ensure("a", "t2"), e.ensure("b", "t3")
+	t1, t3 := Thread{AgentID: "a", ThreadID: "t1"}, Thread{AgentID: "b", ThreadID: "t3"}
+	left := func(id string) time.Duration {
+		t.Helper()
+		for _, s := range e.list() {
+			if s.ID == id {
+				if s.DeleteAfter == nil {
+					return 0
+				}
+				return s.DeleteAfter.Sub(e.m.now())
+			}
+		}
+		t.Fatalf("no sandbox %s", id)
+		return 0
+	}
+	e.snapshot(t1, t3)
+	if left(v1.ID) != 0 || left(v2.ID) < 167*time.Hour {
+		t.Fatalf("deleted thread: %s and %s left", left(v1.ID), left(v2.ID))
+	}
+	// Deleting the agent also shortens the wait of a thread deleted before.
+	e.snapshot(t3)
+	for _, v := range []View{v1, v2} {
+		if d := left(v.ID); d <= 0 || d > agentGrace {
+			t.Fatalf("a deleted agent's VM has %s left", d)
+		}
+	}
+	// An agent that was only missed for a moment keeps its VM.
+	e.snapshot(t1, t3)
+	e.advance(agentGrace)
+	e.m.sweep()
+	if e.vm(v1.VM) == "" || left(v1.ID) != 0 {
+		t.Fatal("the agent came back but its VM did not stay")
+	}
+	e.snapshot(t3)
+	e.advance(agentGrace)
+	e.ensureLeased(v1)
+	e.m.sweep()
+	if e.vm(v1.VM) != "" || e.vm(v2.VM) != "" || e.vm(other.VM) == "" {
+		t.Fatalf("after the deletion of agent a: %+v", e.list())
+	}
+	// No threads at all looks like a lost profile.
+	e.snapshot()
+	if d := left(other.ID); d < 167*time.Hour {
+		t.Fatalf("an empty list leaves a VM %s", d)
 	}
 }
 
