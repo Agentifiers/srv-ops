@@ -549,7 +549,7 @@ func TestTunnelKeepsTheEnvironment(t *testing.T) {
 	if out, err := g.run(t.Context(), "x", strings.NewReader("data")); err != nil || string(out) != "data" {
 		t.Errorf("run = %q, %v", out, err)
 	}
-	p, err := g.start(ompCommand("id", []string{"acp"}))
+	p, err := g.start(ompCommand("id", nil, []string{"acp"}))
 	if err != nil {
 		t.Fatal(err)
 	}

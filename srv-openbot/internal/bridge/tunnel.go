@@ -96,23 +96,33 @@ for i in $(seq 200); do
 done
 `
 	// launchScript ID RUNDIR ARGS... runs omp with the bridge's models.yml and
-	// the VM's own environment; SRV_OPENBOT_BRIDGE is all that is added to it.
-	// The file is mounted for this omp only, because another bridge to the
-	// same VM has other ports. The mount fails once the guard is gone.
+	// services.md, if there is one, and the VM's own environment;
+	// SRV_OPENBOT_BRIDGE and the services' variables are all that is added to
+	// it. The files are mounted for this omp only, because another bridge to
+	// the same VM has other ports. The mount fails once the guard is gone.
 	launchScript = `set -eu
-id=$1 models=$2/models.yml agent=/root/.omp/agent
+id=$1 models=$2/models.yml services=$2/services.md agent=/root/.omp/agent
 shift 2
 mkdir -p "$agent"
 [ -e "$agent/models.yml" ] || : >"$agent/models.yml"
 mount --bind "$models" "$agent/models.yml"
+if [ -e "$services" ]; then
+	[ -e "$agent/APPEND_SYSTEM.md" ] || : >"$agent/APPEND_SYSTEM.md"
+	cat "$agent/APPEND_SYSTEM.md" >>"$services"
+	mount --bind "$services" "$agent/APPEND_SYSTEM.md"
+fi
 cd ` + manager.Workspace + `
 export SRV_OPENBOT_BRIDGE=$id
 exec ` + manager.OMPPath + ` "$@"
 `
 )
 
-func ompCommand(id string, args []string) string {
-	return "exec unshare --mount --propagation slave " + script(launchScript, append([]string{id, runDir(id)}, args...)...)
+func ompCommand(id string, env, args []string) string {
+	command := "exec env "
+	for _, v := range env {
+		command += srv.ShellQuote(v) + " "
+	}
+	return command + "unshare --mount --propagation slave " + script(launchScript, append([]string{id, runDir(id)}, args...)...)
 }
 
 // tunnel is a guest over one ssh connection that all commands share.

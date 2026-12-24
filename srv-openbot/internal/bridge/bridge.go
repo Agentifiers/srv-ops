@@ -195,7 +195,7 @@ func (b *bridge) connect(ctx context.Context, vm string) (err error) {
 	if b.cfg, err = manager.LoadConfig(b.Config); err != nil {
 		return err
 	}
-	if b.key, err = readKey(b.cfg.ModelKeyFile); err != nil {
+	if b.key, err = readKey("model_key_file", b.cfg.ModelKeyFile); err != nil {
 		return err
 	}
 	home, err := os.UserHomeDir()
@@ -233,7 +233,11 @@ func (b *bridge) connect(ctx context.Context, vm string) (err error) {
 	if err := b.sendModels(ctx); err != nil {
 		return err
 	}
-	b.omp, err = b.guest.start(ompCommand(b.id, b.Command[1:]))
+	env, err := b.publishServices(ctx, b.Getenv("OPENBOT_SANDBOX_AGENT_ID"))
+	if err != nil {
+		return err
+	}
+	b.omp, err = b.guest.start(ompCommand(b.id, env, b.Command[1:]))
 	return err
 }
 

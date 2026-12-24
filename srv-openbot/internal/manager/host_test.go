@@ -149,3 +149,53 @@ ram = "16G"
 		}
 	}
 }
+
+func TestLoadServices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const good = `
+default_mode = "hybrid"
+connect_url = "https://connect.example"
+[services.git_hub]
+url = "https://api.example/v3"
+secret = "op://My vault/i/f"
+[services.other]
+url = "https://other.example"
+secret = "op://v/i/s/f"
+header = "X-Key"
+[agents.x]
+services = ["git_hub"]
+`
+	write(t, path, good)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := cfg.Service("git_hub"); s.Header != "Authorization" || s.Format != "Bearer {value}" || s.Ref != (SecretRef{Vault: "My vault", Item: "i", Field: "f"}) {
+		t.Errorf("service = %+v", s)
+	}
+	if s := cfg.Service("other"); s.Header != "X-Key" || s.Format != "{value}" || s.Ref != (SecretRef{"v", "i", "s", "f"}) {
+		t.Errorf("service = %+v", s)
+	}
+	for _, change := range [][2]string{
+		{`connect_url = "https://connect.example"`, ``},
+		{`https://connect.example`, `http://connect.example`},
+		{`https://connect.example`, `https://connect.example/v1`},
+		{`https://api.example/v3`, `http://api.example`},
+		{`https://api.example/v3`, `https://u:p@api.example`},
+		{`https://api.example/v3`, `https://api.example?key=x`},
+		{`git_hub`, `Git-Hub`},
+		{`op://My vault/i/f`, `op://My vault/i`},
+		{`op://My vault/i/f`, `op://My vault//f`},
+		{`op://My vault/i/f`, `plain-key`},
+		{`header = "X-Key"`, `header = "X Key"`},
+		{`header = "X-Key"`, `format = "Bearer"`},
+		{`services = ["git_hub"]`, `services = ["github"]`},
+		{`services = ["git_hub"]`, `services = ["other", "other"]`},
+		{`services = ["git_hub"]`, "services = [\"other\"]\nmode = \"local\""},
+	} {
+		write(t, path, strings.ReplaceAll(good, change[0], change[1]))
+		if _, err := LoadConfig(path); err == nil {
+			t.Errorf("accepted %q", change[1])
+		}
+	}
+}

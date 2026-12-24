@@ -12,15 +12,15 @@ import (
 // placeholderKey is what the VM has for an API key.
 const placeholderKey = "added-on-the-mac"
 
-// readKey returns the model API key.
-func readKey(path string) (string, error) {
+// readKey returns the key in the file at path, which setting names.
+func readKey(setting, path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("model_key_file: %w", err)
+		return "", fmt.Errorf("%s: %w", setting, err)
 	}
 	key := strings.TrimSpace(string(data))
 	if key == "" || strings.ContainsAny(key, " \t\r\n") {
-		return "", errors.New("model_key_file: want one key on one line")
+		return "", fmt.Errorf("%s: want one key on one line", setting)
 	}
 	return key, nil
 }

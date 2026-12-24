@@ -15,7 +15,7 @@ OpenBot ── thread list ──────────────> srv-openb
    └─ srv-openbot acp -- omp acp ──ensure─┘
               │        + leases
               └─ssh root@ob-…: omp acp, whole ─────────────> VM ob-<16 hex> (/workspace)
-                 reverse forwards: model API, MCP servers
+                 reverse forwards: model API, MCP servers, services
 ```
 
 If a thread belongs in a VM and the VM or the daemon is not available, its omp
@@ -140,7 +140,9 @@ ports that end with it:
   there. An http server is reachable at its one address, an sse server at every
   path of its port. A session with a command-line (stdio) server or a remote URL
   is refused. A remote server that OpenBot signed in to in the browser is fine:
-  OpenBot serves it on loopback itself (see [Kody](#kody-one-user-per-agent)).
+  OpenBot serves it on loopback itself.
+- **Services.** The APIs the config gives the agent, with their keys added on the
+  Mac (see [Services](#services-apis-with-a-key-from-1password)).
 - **Files.** They appear in the VM at the same paths as on the Mac:
   - The directories in `OPENBOT_SANDBOX_LOCAL_READ_ROOTS`, this agent's files and
     skills, are copied whole before a session opens and before each prompt. Only
@@ -201,6 +203,7 @@ starts fail until one stops.
 srv-openbot status           # sandboxes, their threads and state
 srv-openbot stop ob-…        # keeps the disk; the next message starts it again
 srv-openbot delete ob-…      # deletes VM and disk
+srv-openbot services         # services, who has them, and whether their keys can be read
 launchctl kickstart -k gui/$(id -u)/srv-openbot   # restart, e.g. after a config change
 tail -f ~/Library/Logs/srv-openbot.log
 ```
@@ -223,105 +226,97 @@ ssh root@<vm> agent-browser dashboard start
 ssh -N -L 4848:127.0.0.1:4848 root@<vm>
 ```
 
-## Kody: one user per agent
+## Services: APIs with a key from 1Password
 
-**Status: the agreed design, not set up or tested end to end yet.** It comes
-from the code and docs of OpenBot and
-[kody-celld](https://github.com/kody-hq/kody-celld) as of December 2026.
-
-Agents get tools, memory and credentials from one self-hosted Kody. Each agent
-has its own Kody user and its own connection in OpenBot. Kody reads passwords
-from 1Password Connect; OpenBot and the VMs never talk to Connect.
+An agent can use an API without getting its key. In the VM it calls a loopback
+address; the bridge on the Mac adds the key and sends the request on.
 
 ```
-omp in Bot A's VM ─> bridge ─> OpenBot: "Kody (Bot A)" ─> Kody user A ─┐
-omp in Bot B's VM ─> bridge ─> OpenBot: "Kody (Bot B)" ─> Kody user B ─┤
-                                                                       └─> 1Password Connect
+omp in the VM ─ $SERVICE_GITHUB_URL ─> bridge on the Mac ─ with the key ─> https://api.github.com
+                                         └─ reads the key ─> 1Password Connect
 ```
 
-| Service | Host on the tailnet (exe.dev VMs) |
-|---|---|
-| Kody | `https://kody-celld.<tailnet>.ts.net/mcp` |
-| 1Password Connect | `https://opconnect.<tailnet>.ts.net` |
+The key and the Connect token never enter a VM, an agent gets only the services
+listed for it, and OpenBot is not involved. Connect is a server on the tailnet;
+nothing in this repo installs it, and only the Mac talks to it.
 
-Nothing in this repo installs them, and winstons-mac-mini runs neither.
+### Set up
 
-Why users and not Kody profiles or one Kody per agent:
+1. **1Password.** Put the keys in a vault made for this, and create a Connect
+   token that can only read that vault. Give each key as few permissions as the
+   API allows.
+2. **Token.** Save it on the Mac. This asks for it without showing it:
 
-- Self-hosted Kody has no profiles; those exist only on kody.codes. Every
-  connection has full access to its user, and token scopes are not enforced.
-- A user already has its own memories, packages, secrets and 1Password binding.
-- One more Kody costs its own hostname, volume, admin token, master key, backup
-  and upgrades. Kody's docs give about 60 MB of memory idle and say to plan 1 GB.
-
-Run a separate Kody only for an agent that needs another `KODY_PRIVATE_HOSTS`,
-which is per server, or that must not share a server's failures or admin token.
-Give it its own hostname, not only another port: cookies ignore ports.
-
-### Add an agent
-
-Once per Kody server, add Connect's hostname to `KODY_PRIVATE_HOSTS` and restart
-Kody. It refuses private addresses otherwise.
-
-1. **1Password.** Create a vault with only what this agent may use, and a
-   read-only Connect token for that vault alone.
-2. **Kody user.** In Console → Users, create a user and open its invite link.
-3. **Token.** Signed in to Kody as that user, save the Connect token on the
-   Secrets page as `op-connect-token`. Never paste it into an agent's chat. As
-   admin, approve Connect's hostname as a secret host for that user.
-4. **1Password in Kody.** As that user, run with Kody's `execute`:
-
-   ```ts
-   import { kody } from 'kody:runtime'
-   export default async () => {
-     await kody.packageInstall({
-       source: 'github:kody-hq/kody-celld/examples/packages/onepassword-connect',
-     })
-     return kody.secretProviderBind({
-       providerId: '1password',
-       packageName: '@kody-examples/onepassword-connect',
-       doorSecretName: 'op-connect-token',
-       config: { baseUrl: 'https://opconnect.<tailnet>.ts.net' },
-     })
-   }
+   ```sh
+   (umask 077; read -rs "t?Connect token: "; printf %s "$t" >~/.config/srv-openbot/connect-token)
    ```
 
-5. **OpenBot.** Add an HTTP MCP server named `Kody (<agent>)` with Kody's URL and
-   no `Authorization` header. Sign in through the browser, as the agent's Kody
-   user and not as yourself: whoever approves the page is who the agent becomes.
-6. **Limit it.** On the server's page, select only this agent. **The default is
-   every agent, later ones included.**
-7. **Check.** From the agent, ask Kody who the current user is. Then check that
-   another agent does not have this connection.
+3. **Config.** In `~/.config/srv-openbot/config.toml`, above the agents:
 
-Until step 5 is signed in, keep the server turned off. The bridge refuses a
-remote URL, so an enabled server without a sign-in, or with a Kody API token in
-a header, stops every omp session that gets it.
+   ```toml
+   connect_url = "https://opconnect.<tailnet>.ts.net"
 
-A request names a password by placeholder, and Kody fills it in on the way out:
-`{{secret/1password:vaults/<vault id>/items/<item>/fields/<field>}}`. It goes
-only to the websites of that 1Password item and to approved secret hosts.
+   [services.github]
+   url = "https://api.github.com"
+   secret = "op://Agents/GitHub token/credential"
 
-### Memory
+   [agents."agent-…"]
+   services = ["github"]
+   ```
 
-Kody's memory belongs to the user. Agents with the same Kody user share all of
-it, and Kody does not record which one wrote a memory. Categories and tags are
-labels, not limits. A `conversation_id` only keeps a memory from being repeated
-in one conversation.
+   `srv-openbot status` shows the agents' ids.
+4. **Check.** `srv-openbot services` reads every key and says which agent has it.
+   It never prints a key.
 
-OpenBot also keeps memories per agent. Use those for notes of one agent, and a
-shared Kody user only for agents that should know the same things.
+| Key of `[services.<name>]` | |
+|---|---|
+| `url` | Where requests go: https, with an optional path that they cannot leave |
+| `secret` | `op://vault/item/field` or `op://vault/item/section/field`, by name or id |
+| `header` | The header with the key; `Authorization` by default |
+| `format` | Its value; `Bearer {value}` by default, `{value}` for another header |
 
-### What this does not separate
+For an API with a user name and a password, save the base64 of `user:password` in
+the field and set `format = "Basic {value}"`.
 
-- **Agents can ask each other.** They see each other in OpenBot and can send
-  messages, so one can ask another to use its Kody. A second Kody does not change
-  that. An agent that must never reach a secret needs a separate OpenBot.
-- **OpenBot's MCP management tools ignore the agent selection.** It organizes
-  access; it is not a security boundary.
-- **An agent can do all its Kody user can.** Locking the 1Password binding limits
-  it to granted packages, but `execute` can grant them too. The vault behind the
-  Connect token is the real limit.
+omp and what it runs get one variable per service, `SERVICE_<NAME>_URL`, and a note
+in the system prompt that explains them. The ports change with every bridge, so
+scripts must read the variable, and a server that outlives its session loses the
+service. A change of the config applies to an agent's next bridge: stop its VM with
+`srv-openbot stop`, or restart OpenBot.
+
+A key is read when it is first used and again after 5 minutes, or after the API
+answered 401. If Connect is down, the service answers 502 with the reason and the
+rest of the session works.
+
+### What this does not do
+
+- **It hides the key, not what the key can do.** An agent can make any request the
+  key allows, including one that creates another key. An API that repeats its key in
+  an answer gives it to the agent.
+- **Tools that insist on their own address do not work**, nor do APIs that sign
+  requests with the key, such as AWS, and WebSockets.
+- **Agents can ask each other.** One without a service can message one that has it.
+
+## Automation: OpenBot's schedules and workflows, and scripts
+
+Agents automate with what OpenBot has; there is no other job runner.
+
+| Need | Use |
+|---|---|
+| Work at a time, or on an event from outside | a routine; the agent creates it when asked |
+| Several steps, agents, conditions or approvals | a workflow |
+| The same steps every time | a script in `/workspace` that the routine tells the agent to run |
+
+- **Everything runs only while the Mac and OpenBot do.** A routine starts a stopped
+  VM. Each run is a turn of the agent's model.
+- **Workflows need a person.** An agent can edit or run one only in a turn that a
+  person started.
+- **A routine's check script does not work for an agent in a VM.** OpenBot looks for
+  it in the agent's folder on the Mac and runs it there. Let the script in the VM
+  decide whether there is anything to do.
+- **Keep scripts in git.** Deleting the agent deletes its VM, and a thread with its
+  own VM has its own `/workspace`.
+- **OpenBot's saved API keys do not reach a VM.** Use a service.
 
 ## Recovery
 

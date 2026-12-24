@@ -31,6 +31,17 @@ image = "@SRV_OPENBOT_IMAGE@"
 # model_key_file = "~/.config/cliproxyapi/token-proxy-key"     # absolute path; no "~" when set here
 # model_provider = "tokens"   # the one provider copied from the Mac's ~/.omp/agent/models.yml
 
+# APIs that agents reach with a key from 1Password (README "Services"). The keys
+# and the Connect token never enter a VM.
+# connect_url = "https://opconnect.example.ts.net"               # 1Password Connect; https://host[:port] only
+# connect_token_file = "~/.config/srv-openbot/connect-token"     # absolute path; no "~" when set here
+#
+# [services.github]                                 # agents listed below get $SERVICE_GITHUB_URL
+# url = "https://api.github.com"                    # the only place the key is sent
+# secret = "op://Lex/GitHub token/credential"       # op://vault/item/[section/]field, by name or id
+# header = "Authorization"
+# format = "Bearer {value}"                         # "{value}" alone if header is another one
+
 # Agents without a section below. "local" leaves them on the host.
 # default_mode = "local"
 
@@ -48,3 +59,4 @@ image = "@SRV_OPENBOT_IMAGE@"
 # ram = "16G"
 # disk = "80G"
 # setup_script = "/Users/you/.config/srv-openbot/setup-example.sh"   # on this Mac; runs once in each new VM
+# services = ["github"]                                 # the [services] this agent may use; none by default
