@@ -96,20 +96,20 @@ for i in $(seq 200); do
 done
 `
 	// launchScript ID RUNDIR ARGS... runs omp with the bridge's models.yml and
-	// services.md, if there is one, and the VM's own environment;
-	// SRV_OPENBOT_BRIDGE and the services' variables are all that is added to
+	// vault.md, if there is one, and the VM's own environment;
+	// SRV_OPENBOT_BRIDGE and the vault's address are all that is added to
 	// it. The files are mounted for this omp only, because another bridge to
 	// the same VM has other ports. The mount fails once the guard is gone.
 	launchScript = `set -eu
-id=$1 models=$2/models.yml services=$2/services.md agent=/root/.omp/agent
+id=$1 models=$2/models.yml vault=$2/vault.md agent=/root/.omp/agent
 shift 2
 mkdir -p "$agent"
 [ -e "$agent/models.yml" ] || : >"$agent/models.yml"
 mount --bind "$models" "$agent/models.yml"
-if [ -e "$services" ]; then
+if [ -e "$vault" ]; then
 	[ -e "$agent/APPEND_SYSTEM.md" ] || : >"$agent/APPEND_SYSTEM.md"
-	cat "$agent/APPEND_SYSTEM.md" >>"$services"
-	mount --bind "$services" "$agent/APPEND_SYSTEM.md"
+	cat "$agent/APPEND_SYSTEM.md" >>"$vault"
+	mount --bind "$vault" "$agent/APPEND_SYSTEM.md"
 fi
 cd ` + manager.Workspace + `
 export SRV_OPENBOT_BRIDGE=$id

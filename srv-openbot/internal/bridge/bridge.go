@@ -233,7 +233,7 @@ func (b *bridge) connect(ctx context.Context, vm string) (err error) {
 	if err := b.sendModels(ctx); err != nil {
 		return err
 	}
-	env, err := b.publishServices(ctx, b.Getenv("OPENBOT_SANDBOX_AGENT_ID"))
+	env, err := b.publishVault(ctx, b.Getenv("OPENBOT_SANDBOX_AGENT_ID"))
 	if err != nil {
 		return err
 	}

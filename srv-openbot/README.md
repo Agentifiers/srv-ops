@@ -141,8 +141,8 @@ ports that end with it:
   path of its port. A session with a command-line (stdio) server or a remote URL
   is refused. A remote server that OpenBot signed in to in the browser is fine:
   OpenBot serves it on loopback itself.
-- **Services.** The APIs the config gives the agent, with their keys added on the
-  Mac (see [Services](#services-apis-with-a-key-from-1password)).
+- **Its 1Password vault.** Everything in the one vault the config gives the agent
+  (see [Vaults](#vaults-one-1password-vault-per-agent)).
 - **Files.** They appear in the VM at the same paths as on the Mac:
   - The directories in `OPENBOT_SANDBOX_LOCAL_READ_ROOTS`, this agent's files and
     skills, are copied whole before a session opens and before each prompt. Only
@@ -203,7 +203,7 @@ starts fail until one stops.
 srv-openbot status           # sandboxes, their threads and state
 srv-openbot stop ob-…        # keeps the disk; the next message starts it again
 srv-openbot delete ob-…      # deletes VM and disk
-srv-openbot services         # services, who has them, and whether their keys can be read
+srv-openbot vaults           # each agent's 1Password vault, and whether it can be read
 launchctl kickstart -k gui/$(id -u)/srv-openbot   # restart, e.g. after a config change
 tail -f ~/Library/Logs/srv-openbot.log
 ```
@@ -226,76 +226,60 @@ ssh root@<vm> agent-browser dashboard start
 ssh -N -L 4848:127.0.0.1:4848 root@<vm>
 ```
 
-## Services: APIs with a key from 1Password
+## Vaults: one 1Password vault per agent
 
-An agent can use an API without getting its key. In the VM it calls a loopback
-address; the bridge on the Mac adds the key and sends the request on.
+An agent can read everything in the vault that the config gives it, and nothing in
+any other. What you put in the vault is what the agent has.
 
 ```
-omp in the VM ─ $SERVICE_GITHUB_URL ─> bridge on the Mac ─ with the key ─> https://api.github.com
-                                         └─ reads the key ─> 1Password Connect
+omp in the VM ─ $VAULT_URL/items/… ─> bridge on the Mac ─ with the token ─> 1Password Connect
 ```
 
-The key and the Connect token never enter a VM, an agent gets only the services
-listed for it, and OpenBot is not involved. Connect is a server on the tailnet;
-nothing in this repo installs it, and only the Mac talks to it.
+The Connect token stays on the Mac. The bridge adds the agent's vault to each
+request itself, so a VM cannot name another one, and it passes only reads. Connect
+is a server on the tailnet; nothing in this repo installs it, and only the Mac
+talks to it.
 
 ### Set up
 
-1. **1Password.** Put the keys in a vault made for this, and create a Connect
-   token that can only read that vault. Give each key as few permissions as the
-   API allows.
+1. **1Password.** Create a vault for each agent, and a Connect token that can read
+   those vaults and no others.
 2. **Token.** Save it on the Mac. This asks for it without showing it:
 
    ```sh
    (umask 077; read -rs "t?Connect token: "; printf %s "$t" >~/.config/srv-openbot/connect-token)
    ```
 
-3. **Config.** In `~/.config/srv-openbot/config.toml`, above the agents:
+3. **Mapping.** In `~/.config/srv-openbot/config.toml`:
 
    ```toml
-   connect_url = "https://opconnect.<tailnet>.ts.net"
+   connect_url = "https://opconnect.<tailnet>.ts.net"   # above every [section]
 
-   [services.github]
-   url = "https://api.github.com"
-   secret = "op://Agents/GitHub token/credential"
-
+   # Lex
    [agents."agent-…"]
-   services = ["github"]
+   vault = "Bot - Lex"
    ```
 
-   `srv-openbot status` shows the agents' ids.
-4. **Check.** `srv-openbot services` reads every key and says which agent has it.
-   It never prints a key.
+   `srv-openbot status` shows the agents' ids. A vault is given by name, or by id if
+   two have the same name.
+4. **Check.** `srv-openbot vaults` lists each agent with its vault and says whether
+   it can be read. It never shows what is in it.
 
-| Key of `[services.<name>]` | |
-|---|---|
-| `url` | Where requests go: https, with an optional path that they cannot leave |
-| `secret` | `op://vault/item/field` or `op://vault/item/section/field`, by name or id |
-| `header` | The header with the key; `Authorization` by default |
-| `format` | Its value; `Bearer {value}` by default, `{value}` for another header |
+omp gets `VAULT_URL` and a note in the system prompt that explains it: `GET /items`
+lists the items, `/items/ID` is one with its values, and
+`/items/ID/files/FILE_ID/content` is a file. A changed item counts from the next
+read. A changed mapping applies to an agent's next bridge: stop its VM with
+`srv-openbot stop`, or restart OpenBot. If Connect is down, reads fail with the
+reason and the rest of the session works.
 
-For an API with a user name and a password, save the base64 of `user:password` in
-the field and set `format = "Basic {value}"`.
+### What to know
 
-omp and what it runs get one variable per service, `SERVICE_<NAME>_URL`, and a note
-in the system prompt that explains them. The ports change with every bridge, so
-scripts must read the variable, and a server that outlives its session loses the
-service. A change of the config applies to an agent's next bridge: stop its VM with
-`srv-openbot stop`, or restart OpenBot.
-
-A key is read when it is first used and again after 5 minutes, or after the API
-answered 401. If Connect is down, the service answers 502 with the reason and the
-rest of the session works.
-
-### What this does not do
-
-- **It hides the key, not what the key can do.** An agent can make any request the
-  key allows, including one that creates another key. An API that repeats its key in
-  an answer gives it to the agent.
-- **Tools that insist on their own address do not work**, nor do APIs that sign
-  requests with the key, such as AWS, and WebSockets.
-- **Agents can ask each other.** One without a service can message one that has it.
+- **The agent sees the values.** They can end up in its VM, in the chat and with the
+  model's provider, and a web page or a file that misleads the agent can make it send
+  them elsewhere. Put in a vault only what that agent may lose, with as few
+  permissions as possible.
+- **Agents can ask each other.** One can message another that has the item.
+- **An agent cannot write to its vault.**
 
 ## Automation: OpenBot's schedules and workflows, and scripts
 
@@ -316,7 +300,7 @@ Agents automate with what OpenBot has; there is no other job runner.
   decide whether there is anything to do.
 - **Keep scripts in git.** Deleting the agent deletes its VM, and a thread with its
   own VM has its own `/workspace`.
-- **OpenBot's saved API keys do not reach a VM.** Use a service.
+- **OpenBot's saved API keys do not reach a VM.** Put them in the agent's vault.
 
 ## Recovery
 

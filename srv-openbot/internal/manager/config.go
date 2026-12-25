@@ -2,7 +2,6 @@ package manager
 
 import (
 	"fmt"
-	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -109,41 +108,9 @@ type Agent struct {
 	Disk    Size   `toml:"disk"`
 	// SetupScript is a script on this host that runs once in each new VM.
 	SetupScript string `toml:"setup_script"`
-	// Services names the services the agent's VMs reach with a key.
-	Services []string `toml:"services"`
-}
-
-// Service is an API that VMs reach through the bridge, which adds a key from
-// 1Password.
-type Service struct {
-	// URL is what requests go to; their paths are appended to its path.
-	URL string `toml:"url"`
-	// Secret is the key's 1Password reference, op://vault/item/[section/]field.
-	Secret string `toml:"secret"`
-	// Header carries Format, in which {value} is the key.
-	Header string    `toml:"header"`
-	Format string    `toml:"format"`
-	Ref    SecretRef `toml:"-"`
-}
-
-// SecretRef is a parsed Secret. Each part is an id or a name.
-type SecretRef struct {
-	Vault, Item, Section, Field string
-}
-
-func parseSecretRef(s string) (r SecretRef, ok bool) {
-	rest, ok := strings.CutPrefix(s, "op://")
-	parts := strings.Split(rest, "/")
-	if !ok || slices.Contains(parts, "") {
-		return r, false
-	}
-	switch len(parts) {
-	case 3:
-		return SecretRef{Vault: parts[0], Item: parts[1], Field: parts[2]}, true
-	case 4:
-		return SecretRef{Vault: parts[0], Item: parts[1], Section: parts[2], Field: parts[3]}, true
-	}
-	return r, false
+	// Vault is the name or id of the 1Password vault the agent's VMs read
+	// through the bridge, all of it and no other.
+	Vault string `toml:"vault"`
 }
 
 // Config is the daemon's configuration file.
@@ -179,12 +146,11 @@ type Config struct {
 	// ModelProvider is the one provider of this host's omp models.yml that
 	// VMs get.
 	ModelProvider string `toml:"model_provider"`
-	// ConnectURL is the 1Password Connect server that has the services' keys,
+	// ConnectURL is the 1Password Connect server that has the agents' vaults,
 	// and ConnectTokenFile holds the token for it.
-	ConnectURL       string             `toml:"connect_url"`
-	ConnectTokenFile string             `toml:"connect_token_file"`
-	Services         map[string]Service `toml:"services"`
-	Agents           map[string]Agent   `toml:"agents"`
+	ConnectURL       string           `toml:"connect_url"`
+	ConnectTokenFile string           `toml:"connect_token_file"`
+	Agents           map[string]Agent `toml:"agents"`
 }
 
 // DefaultConfigPath is ~/.config/srv-openbot/config.toml.
@@ -246,8 +212,6 @@ func LoadConfig(path string) (*Config, error) {
 var (
 	versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 	sha256RE  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	serviceRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`) // part of a variable's name
-	headerRE  = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 )
 
 // imageRE is the name contract srv enforces for instances and images.
@@ -293,20 +257,15 @@ func (c *Config) validate() error {
 	if u, err := url.Parse(c.ModelUpstream); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || c.ModelUpstream != u.Scheme+"://"+u.Host {
 		return fmt.Errorf("model_upstream must be scheme://host:port and nothing more")
 	}
-	if err := c.validateServices(); err != nil {
-		return err
-	}
 	for id, a := range c.Agents {
-		seen := map[string]bool{}
-		for _, name := range a.Services {
-			if _, ok := c.Services[name]; !ok || seen[name] {
-				return fmt.Errorf("agents.%q: service %q is listed twice or has no [services.%s]", id, name, name)
+		if a.Vault != "" {
+			if err := c.validateConnect(); err != nil {
+				return fmt.Errorf("agents.%q: vault: %w", id, err)
 			}
-			seen[name] = true
 		}
 		switch {
-		case len(a.Services) > 0 && c.agent(id).Mode == ModeLocal:
-			return fmt.Errorf("agents.%q: services need a VM, and its mode is local", id)
+		case a.Vault != "" && c.agent(id).Mode == ModeLocal:
+			return fmt.Errorf("agents.%q: vault needs a VM, and its mode is local", id)
 		case a.CPUs < 0:
 			return fmt.Errorf("agents.%q: cpus must be at least 1", id)
 		case strings.HasPrefix(a.Repo, "-"):
@@ -322,33 +281,12 @@ func (c *Config) validate() error {
 	return nil
 }
 
-func (c *Config) validateServices() error {
-	if len(c.Services) == 0 {
-		return nil
-	}
+func (c *Config) validateConnect() error {
 	if u, err := url.Parse(c.ConnectURL); err != nil || !keepsSecrets(u) || c.ConnectURL != u.Scheme+"://"+u.Host {
-		return fmt.Errorf("services need connect_url: https://host[:port] and nothing more")
+		return fmt.Errorf("connect_url must be https://host[:port] and nothing more")
 	}
 	if !filepath.IsAbs(c.ConnectTokenFile) {
 		return fmt.Errorf("connect_token_file must be an absolute path")
-	}
-	for name, s := range c.Services {
-		if !serviceRE.MatchString(name) {
-			return fmt.Errorf("invalid service name %q: want %s", name, serviceRE)
-		}
-		u, err := url.Parse(s.URL)
-		if err != nil || !keepsSecrets(u) || u.User != nil || strings.ContainsAny(s.URL, "?#") {
-			return fmt.Errorf("services.%s: url must be https://host[:port][/path]", name)
-		}
-		if _, ok := parseSecretRef(s.Secret); !ok {
-			return fmt.Errorf("services.%s: secret must be op://vault/item/field or op://vault/item/section/field", name)
-		}
-		if s.Header != "" && !headerRE.MatchString(s.Header) {
-			return fmt.Errorf("services.%s: invalid header %q", name, s.Header)
-		}
-		if s.Format != "" && (!strings.Contains(s.Format, "{value}") || strings.ContainsAny(s.Format, "\r\n")) {
-			return fmt.Errorf("services.%s: format must be one line with {value}", name)
-		}
 	}
 	return nil
 }
@@ -358,27 +296,6 @@ func (c *Config) validateServices() error {
 func keepsSecrets(u *url.URL) bool {
 	ip := net.ParseIP(u.Hostname())
 	return u.Host != "" && (u.Scheme == "https" || u.Scheme == "http" && ip != nil && ip.IsLoopback())
-}
-
-// Service returns a configured service with defaults filled in.
-func (c *Config) Service(name string) Service {
-	s := c.Services[name]
-	if s.Header == "" {
-		s.Header = "Authorization"
-		if s.Format == "" {
-			s.Format = "Bearer {value}"
-		}
-	}
-	if s.Format == "" {
-		s.Format = "{value}"
-	}
-	s.Ref, _ = parseSecretRef(s.Secret)
-	return s
-}
-
-// ServiceNames returns the configured services in order.
-func (c *Config) ServiceNames() []string {
-	return slices.Sorted(maps.Keys(c.Services))
 }
 
 // agent returns the policy of an agent with inherited values filled in.

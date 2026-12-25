@@ -28,7 +28,7 @@ const usage = `usage: srv-openbot COMMAND [-config FILE]
   status      list sandboxes
   stop ID     stop a sandbox now, whatever its leases; the disk is kept
   delete ID   delete a sandbox and its disk now, whatever its leases
-  services    list the services and check that their keys can be read
+  vaults      list the agents' 1Password vaults and check that they can be read
   acp -- omp acp
               speak ACP on stdin and stdout with omp in the thread's VM, or
               run the command here if the thread has none; OpenBot runs this
@@ -65,7 +65,7 @@ func run(args []string) error {
 	if command == "acp" && flags.NArg() > 0 {
 		return acp(ctx, *config, flags.Args())
 	}
-	operands := map[string]int{"serve": 0, "status": 0, "stop": 1, "delete": 1, "services": 0}
+	operands := map[string]int{"serve": 0, "status": 0, "stop": 1, "delete": 1, "vaults": 0}
 	if n, ok := operands[command]; !ok || flags.NArg() != n {
 		return errUsage
 	}
@@ -87,8 +87,8 @@ func run(args []string) error {
 		return serve(ctx, cfg)
 	case "status":
 		return status(ctx, client)
-	case "services":
-		return bridge.CheckServices(ctx, cfg, os.Stdout)
+	case "vaults":
+		return bridge.CheckVaults(ctx, cfg, os.Stdout)
 	case "stop":
 		return client.Call(ctx, http.MethodPost, "/v1/sandboxes/"+id+"/stop", nil, nil)
 	default:
