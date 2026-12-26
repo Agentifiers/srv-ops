@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // srv instance states (vendor/srv internal/model).
@@ -75,7 +76,10 @@ type Instance struct {
 	TailscaleName string `json:"tailscale_name"`
 	TailscaleIP   string `json:"tailscale_ip"`
 	LastError     string `json:"last_error"`
-	Host          string `json:"-"`
+	// UpdatedAt is when srv last changed the instance, for a stopped one the
+	// time it stopped. Only inspect reports it.
+	UpdatedAt time.Time `json:"updated_at"`
+	Host      string    `json:"-"`
 }
 
 // Target is the name srv commands address an instance by: host/name once the

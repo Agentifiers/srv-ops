@@ -6,7 +6,8 @@ microVMs over Tailscale) on omarchy Linux hosts as:
 - a pool of **[Amp](https://ampcode.com) self-hosted orbs** (general-purpose
   and mobile-development),
 - **ephemeral GitHub Actions runners** (one microVM per job, via GARM), with a
-  shared Bazel remote cache.
+  shared Bazel remote cache,
+- **[Capy](https://capy.ai) org dock sandboxes** (one microVM per thread).
 
 The workloads share srv but use separate images or VM name prefixes, so none
 can disturb the others.
@@ -18,7 +19,8 @@ can disturb the others.
 | `srv-mobile-host/` | A USB-attached iPhone shared by mobile orbs: `pmd3-tunneld` and `iphone-broker` (exclusive leases over the tailnet, development signing, install, launch, screenshots, HID input, logs, port forwards). See `srv-mobile-host/README.md`. |
 | `srv-gha/` | Ephemeral GitHub Actions runners: GARM config and launchd install for winstons-mac-mini, the `garm-provider-srv` adapter, the `gha-runner` image builder, and the bazel-remote unit. See `srv-gha/README.md`. |
 | `srv-openbot/` | A microVM for every [OpenBot](https://github.com/openbot-hub/openbot) thread: the `srv-openbot` daemon (LaunchAgent on the Mac that runs OpenBot) and the bridge that runs omp agents in their VM. See `srv-openbot/README.md`. |
-| `pkg/srv/` | Go client for srv's SSH control plane and guests, shared by `garm-provider-srv` and `srv-openbot`. |
+| `srv-capy/` | A [Capy](https://capy.ai) org dock: the connector's LaunchDaemon on winstons-mac-mini, the `srv-capy-dispatch` program that runs each sandbox in a microVM, and its image. See `srv-capy/README.md`. |
+| `pkg/srv/` | Go client for srv's SSH control plane and guests, shared by `garm-provider-srv`, `srv-openbot` and `srv-capy`. |
 | `srv-fleet/` | Personal Agent Fleet (`t3-personal` zero-secret/zero-Tailscale Firecracker image, `srv-vsock-bridge` on `omarchy-1..3`, the Personal Ops stack (Executor) on winstons-mac-mini, and shared-fleet capacity checks). See `srv-fleet/README.md`. |
 | `host/` | srv's `images.json`, an `srv.env` template, local srv patches, host sysctl settings, the public relay (`host/relay`) and the CLIProxyAPI model proxy on winstons-mac-mini, including clearing rate-limit cooldowns after a usage reset. See `host/cliproxyapi/README.md`. |
 

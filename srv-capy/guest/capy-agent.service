@@ -1,0 +1,11 @@
+# /etc/systemd/system/capy-agent.service in the capy-dock image. Started by
+# `sandbox start` only, never at boot: each start needs new credentials.
+[Unit]
+Description=Capy dock agent
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/lib/srv-capy/sandbox agent
+SuccessExitStatus=143

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Capy org dock connector on winstons-mac-mini (role account _srvcapy); installed by srv-capy/install-macos.sh. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>srv-capy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/var/srv-capy/.capy/bin/capy</string>
+		<string>dock</string>
+		<string>serve</string>
+		<string>--no-auto-update</string>
+	</array>
+	<key>UserName</key>
+	<string>_srvcapy</string>
+	<key>GroupName</key>
+	<string>_srvcapy</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>/usr/local/var/srv-capy</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>SRV_CAPY_FRONT_HOST</key>
+		<string>@SRV_FRONT_HOST@</string>
+		<key>SRV_CAPY_IMAGE</key>
+		<string>@CAPY_IMAGE@</string>
+		<key>SRV_CAPY_DISK</key>
+		<string>@CAPY_DISK@</string>
+		<key>SRV_CAPY_STATE_DIR</key>
+		<string>/usr/local/var/srv-capy/sandboxes</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/usr/local/var/srv-capy</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>15</integer>
+	<key>ExitTimeOut</key>
+	<integer>330</integer>
+	<key>StandardOutPath</key>
+	<string>/usr/local/var/log/srv-capy.log</string>
+	<key>StandardErrorPath</key>
+	<string>/usr/local/var/log/srv-capy.log</string>
+</dict>
+</plist>

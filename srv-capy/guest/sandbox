@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Runs a Capy dock sandbox in this VM: one container from Capy's sandbox image
+# with Capy's agent in it. srv-capy-dispatch calls `start` over ssh for a new
+# sandbox and for every wake.
+#
+#   sandbox start   reads NAME=value lines on stdin, (re)starts the agent with
+#                   them and prints "created" (new, empty container) or
+#                   "existing". Exits 75 when the VM is powering off.
+#   sandbox agent   ExecStart of capy-agent.service.
+#
+# The credentials are new on every start and the old ones stop working, so the
+# agent is always replaced. Everything else in a running container keeps going.
+set -euo pipefail
+
+name=capy
+run=/run/srv-capy
+agent='node /opt/capy/capy-dock-agent.mjs'
+# Sandboxes reach the internet and nothing else: not the tailnet, whose peers
+# trust this VM's node, nor private networks, srv's other VMs and the host.
+blocked=(100.64.0.0/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16)
+# The VM's own resolver can be Tailscale's, which is blocked.
+dns=(1.1.1.1 1.0.0.1)
+
+stopping() { [[ $(systemctl is-system-running 2>/dev/null) == stopping ]]; }
+
+isolate() {
+	if ! iptables -n -L SRV-CAPY >/dev/null 2>&1; then
+		iptables -N SRV-CAPY
+		for net in "${blocked[@]}"; do iptables -A SRV-CAPY -d "$net" -j REJECT; done
+	fi
+	iptables -C DOCKER-USER -i docker0 -j SRV-CAPY 2>/dev/null || iptables -I DOCKER-USER -i docker0 -j SRV-CAPY
+	iptables -C INPUT -i docker0 -j DROP 2>/dev/null || iptables -I INPUT -i docker0 -j DROP
+}
+
+agent_running() { docker exec "$name" pgrep -u 0 -f "^$agent" >/dev/null; }
+
+# Ends an agent that outlived capy-agent.service, whose docker client does not
+# pass signals on.
+end_agent() {
+	docker exec "$name" pkill -u 0 -f "^$agent" || return 0
+	for _ in $(seq 50); do
+		agent_running || return 0
+		sleep 0.2
+	done
+	docker stop -t 5 "$name" >/dev/null
+}
+
+start() {
+	local line image='' memory=16384 answer=existing
+	umask 077
+	mkdir -p "$run"
+	exec 9>"$run/lock"
+	flock 9
+	: >"$run/env"
+	while IFS= read -r line; do
+		case ${line%%=*} in
+		CAPY_DOCK_IMAGE) image=${line#*=} ;;
+		CAPY_DOCK_MEMORY_MB) memory=${line#*=} ;;
+		CAPY_GATEWAY | CAPY_SANDBOX_TOKEN | CAPY_DOCK_AUTHORITY_KEY | CAPY_DOCK_DESKTOP | CAPY_GIT_PROXY_HOST)
+			printf '%s\n' "$line" >>"$run/env"
+			;;
+		*) echo "unexpected variable ${line%%=*}" >&2; exit 64 ;;
+		esac
+	done
+
+	# From here on the old agent's exit no longer powers the VM off. If it
+	# already did, the caller waits for the stop and starts the VM again.
+	systemctl stop capy-agent.service || true
+	if stopping; then exit 75; fi
+	systemctl reset-failed capy-agent.service 2>/dev/null || true
+
+	docker info >/dev/null # starts dockerd through docker.socket
+	isolate
+	if [[ -n $(docker ps -aq --filter "name=^$name\$") ]]; then
+		if [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]]; then end_agent; fi
+		docker start "$name" >/dev/null
+	else
+		answer=created
+		[[ -n $image ]] || { echo "CAPY_DOCK_IMAGE is not set" >&2; exit 64; }
+		docker image inspect "$image" >/dev/null 2>&1 || docker pull -q "$image" >/dev/null
+		# Capabilities and seccomp profile as in Capy's own Docker recipe.
+		docker run -d --init --name "$name" \
+			--memory "${memory%.*}m" --memory-swap "${memory%.*}m" --shm-size 2g \
+			--cap-drop MKNOD --cap-drop NET_RAW --cap-drop SETFCAP \
+			--security-opt seccomp=/usr/local/lib/srv-capy/chrome-seccomp.json \
+			"${dns[@]/#/--dns=}" \
+			--entrypoint sleep "$image" infinity >/dev/null
+	fi
+
+	rm -f "$run/exited"
+	systemctl start capy-agent.service
+	sleep 2
+	if [[ -e $run/exited ]]; then
+		echo "Capy's agent exited at once:" >&2
+		journalctl -b -u capy-agent.service -n 20 --no-pager -o cat >&2
+		exit 1
+	fi
+	echo "$answer"
+}
+
+case ${1-} in
+start) start ;;
+agent)
+	docker exec --env-file "$run/env" "$name" \
+		sh -c "rm -f /etc/capy-dock/sandbox-token; exec $agent" || echo "agent exited with status $?"
+	touch "$run/exited"
+	((SECONDS >= 5)) || sleep 5 # `sandbox start` still has to report this
+	# Capy's agent exits when its thread is idle. Powering off frees the VM's
+	# memory on the host even while the connector is offline.
+	systemctl --no-block poweroff
+	;;
+*) echo "usage: $0 start|agent" >&2; exit 64 ;;
+esac
