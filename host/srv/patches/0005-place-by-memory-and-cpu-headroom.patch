@@ -1,0 +1,172 @@
+From eb2c0b45a4dfcef54f51731f81605507e11a283e Mon Sep 17 00:00:00 2001
+From: Ben Kraus <ben@agentifiers.com>
+Date: Sat, 26 Dec 2026 11:08:33 -0700
+Subject: [PATCH] Place creates by the scarcer of free memory and vCPUs
+
+choose ranked hosts by the memory they had left, in absolute terms. A host
+with more memory than the others therefore took every VM until it had as
+little left as they did, long after its vCPUs were overcommitted.
+
+After the creates in flight, choose now compares each host's headroom: the
+smaller of the free shares of its memory and vCPU budgets, from the backends'
+existing `status`. vCPUs stay overcommittable: they only rank hosts and never
+refuse a create. A host whose status is unavailable ranks last. Memory and disk
+left break ties as before.
+
+Only srv-front changes; backends need no update.
+---
+ internal/front/front.go      | 41 +++++++++++++++++++++++++++++++++---
+ internal/front/front_test.go | 40 +++++++++++++++++++++++++++++++++++
+ internal/front/kind_test.go  |  4 ++++
+ 3 files changed, 82 insertions(+), 3 deletions(-)
+
+diff --git a/internal/front/front.go b/internal/front/front.go
+index 3056e34..9736d1d 100644
+--- a/internal/front/front.go
++++ b/internal/front/front.go
+@@ -9,6 +9,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"math"
+ 	"sort"
+ 	"strings"
+ 	"sync"
+@@ -150,10 +151,33 @@ type placement struct {
+ 	Disk     int64  `json:"disk_left_bytes"`
+ }
+ 
++// headroom returns, per host name, the smaller of the free shares of its
++// memory and vCPU budgets. vCPUs may be overcommitted, so this ranks hosts and
++// never refuses one. A host whose status is unavailable ranks last.
++func (r *Router) headroom(ctx context.Context, a model.Actor) map[string]float64 {
++	out := make(map[string]float64, len(r.Hosts))
++	for _, v := range r.all(ctx, a, []string{"--json", "status"}) {
++		var summary host.CapacitySummary
++		if v.Error != "" || json.Unmarshal(v.Data, &summary) != nil {
++			out[v.Host] = math.Inf(-1)
++			continue
++		}
++		free := math.Inf(1)
++		for _, c := range summary.Capacity {
++			if (c.Resource == "memory" || c.Resource == "cpu") && c.Budget > 0 {
++				free = min(free, float64(c.Left)/float64(c.Budget))
++			}
++		}
++		out[v.Host] = free
++	}
++	return out
++}
++
+ // choose places a create on the eligible host with the fewest creates this
+-// frontend has in flight there, then the most memory and disk left. A backend
+-// runs one create at a time and reserves its memory only once it starts, so
+-// placing by memory alone queues a burst of concurrent creates on one host.
++// frontend has in flight there, then the most headroom, then the most memory
++// and disk left. A backend runs one create at a time and reserves its memory
++// only once it starts, so placing by what is left alone queues a burst of
++// concurrent creates on one host.
+ // The returned func ends the create's claim on its host.
+ func (r *Router) choose(ctx context.Context, a model.Actor, args []string) (Host, func(), error) {
+ 	type candidate struct {
+@@ -162,6 +186,13 @@ func (r *Router) choose(ctx context.Context, a model.Actor, args []string) (Host
+ 	}
+ 	var candidates []candidate
+ 	var failures []string
++	var headroom map[string]float64
++	var wg sync.WaitGroup
++	wg.Add(1)
++	go func() {
++		defer wg.Done()
++		headroom = r.headroom(ctx, a)
++	}()
+ 	for _, v := range r.all(ctx, a, append([]string{"--json", "placement"}, args...)) {
+ 		var p placement
+ 		if v.Error != "" {
+@@ -178,6 +209,7 @@ func (r *Router) choose(ctx context.Context, a model.Actor, args []string) (Host
+ 			failures = append(failures, v.Host+": "+p.Reason)
+ 		}
+ 	}
++	wg.Wait()
+ 	r.createMu.Lock()
+ 	defer r.createMu.Unlock()
+ 	sort.Slice(candidates, func(i, j int) bool {
+@@ -185,6 +217,9 @@ func (r *Router) choose(ctx context.Context, a model.Actor, args []string) (Host
+ 		if cx, cy := r.creating[x.h.Name], r.creating[y.h.Name]; cx != cy {
+ 			return cx < cy
+ 		}
++		if fx, fy := headroom[x.h.Name], headroom[y.h.Name]; fx != fy {
++			return fx > fy
++		}
+ 		if x.p.Memory != y.p.Memory {
+ 			return x.p.Memory > y.p.Memory
+ 		}
+diff --git a/internal/front/front_test.go b/internal/front/front_test.go
+index 56503e3..ba27e43 100644
+--- a/internal/front/front_test.go
++++ b/internal/front/front_test.go
+@@ -108,6 +108,46 @@ func TestPlacementEligibilityAndNoRetry(t *testing.T) {
+ 		t.Fatalf("placement refusal exit = %d, err=%v", front.ExitStatus(err), err)
+ 	}
+ }
++func TestPlacementPrefersHeadroom(t *testing.T) {
++	// a has the most memory left but few vCPUs, as a large host that takes
++	// every VM by memory alone ends up.
++	capacity := func(cpuLeft, memoryLeft int) string {
++		return fmt.Sprintf(`{"capacity":[{"resource":"cpu","budget":56,"left":%d},{"resource":"memory","budget":100,"left":%d},{"resource":"disk","budget":100,"left":1}]}`, cpuLeft, memoryLeft)
++	}
++	for _, tc := range []struct {
++		name   string
++		status map[string]string // a host without one fails
++		want   string
++	}{
++		{"scarce vCPUs", map[string]string{"a": capacity(12, 76), "b": capacity(46, 92)}, "b"},
++		{"scarce memory", map[string]string{"a": capacity(50, 60), "b": capacity(56, 10)}, "a"},
++		{"equal headroom falls back to memory left", map[string]string{"a": capacity(28, 90), "b": capacity(28, 80)}, "a"},
++		{"unknown headroom ranks last", map[string]string{"b": capacity(1, 1)}, "b"},
++		{"no headroom known falls back to memory left", nil, "a"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var placed string
++			r := router(func(h front.Host, args []string, _ io.Reader, out io.Writer) error {
++				switch {
++				case args[0] != "--json":
++					placed = h.Name
++				case args[1] == "status":
++					if tc.status[h.Name] == "" {
++						return errors.New("status failed")
++					}
++					io.WriteString(out, tc.status[h.Name])
++				default:
++					memory := map[string]int{"a": 2000, "b": 1000}[h.Name]
++					fmt.Fprintf(out, `{"eligible":true,"memory_left_mib":%d,"disk_left_bytes":10}`, memory)
++				}
++				return nil
++			})
++			if _, _, err := run(r, "new", "vm"); err != nil || placed != tc.want {
++				t.Fatalf("placed on %q, want %q (err=%v)", placed, tc.want, err)
++			}
++		})
++	}
++}
+ func TestPlacementSpreadsConcurrentCreates(t *testing.T) {
+ 	started := make(chan string)
+ 	finish := make(chan struct{})
+diff --git a/internal/front/kind_test.go b/internal/front/kind_test.go
+index 206e18b..6efae5a 100644
+--- a/internal/front/kind_test.go
++++ b/internal/front/kind_test.go
+@@ -66,6 +66,10 @@ func TestOrbNewUsesPlacementAndKeepsKindCommand(t *testing.T) {
+ 			io.WriteString(out, `{"eligible":true,"memory_left_mib":100,"disk_left_bytes":100}`)
+ 			return nil
+ 		}
++		if reflect.DeepEqual(args, []string{"--json", "status"}) {
++			io.WriteString(out, `{}`)
++			return nil
++		}
+ 		if h.Name != "a" || !reflect.DeepEqual(args, []string{"orb", "new", "work", "--ram", "2G"}) {
+ 			t.Fatalf("create route: %s %v", h.Name, args)
+ 		}
+-- 
+2.50.1 (Apple Git-155)
+
